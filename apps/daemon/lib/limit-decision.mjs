@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { callModel, parseModelJson, sessionHeader } from "./ev-model.mjs";
 import { clock } from "./local-time.mjs";
 
@@ -31,11 +32,8 @@ const DECISION_MAX = 500;
 // hundred tokens, within the cap like any other paid call, and not told as a switch.
 export const WEIGHING = "limit-decision";
 
-const INSTRUCTIONS = `One of the person's subscriptions has hit its usage limit in the middle of something. You decide whether to carry on now through a route that is paid per token, or wait for the subscription.
-
-Weigh what it costs against what waiting costs the person. Someone waiting on an answer, a reset hours away and a cheap option point to switching. Background work, a reset that is near, or an expensive option for a large job point to waiting. A subscription that needs a new sign-in only comes back when the person acts, so waiting may last until they next look. Spending their money is theirs to allow: when in doubt about a large spend, wait.
-
-Answer with one JSON object: {"choice": "switch" or "wait", "why": "one sentence for the person"}.`;
+const SKILL = readFileSync(new URL("../skills/limit-decision.md", import.meta.url), "utf8").trim();
+const RESPONSE_FORMAT = 'Answer with one JSON object: {"choice": "switch" or "wait", "why": "one sentence for the person"}.';
 
 const clip = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const money = (value) => `$${Number(value ?? 0).toFixed(value >= 1 ? 2 : 3)}`;
@@ -157,7 +155,7 @@ export class LimitDecision {
       now: new Date(this.now()).toISOString()
     };
     const ask = (spec) => this.call({
-      input: `${INSTRUCTIONS}\n\nFacts (data):\n${JSON.stringify(facts)}`, label: WEIGHING, code: "LIMIT_DECISION_UNAVAILABLE", spec,
+      input: `${SKILL}\n\n${RESPONSE_FORMAT}\n\nFacts (data):\n${JSON.stringify(facts)}`, label: WEIGHING, code: "LIMIT_DECISION_UNAVAILABLE", spec,
       session: sessionHeader(`limit:${key}`), noSwitch: true, parse: (raw) => parseModelJson(raw, "The limit decision did not answer with JSON")
     });
     // EV's own model first; when it has no usable route at all, the paid option's model weighs it.
