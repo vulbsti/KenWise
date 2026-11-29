@@ -465,12 +465,12 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
           }
         }
       });
+      for (const { record } of granted) if (record?.added) files.changed(record.grant, "granted");
       for (const { taskId } of started) workers.dispatch(taskId);
       for (const taskId of queued) workers.dispatch(taskId);
       // Running work gets what it was told at its next step, not when its turn ends.
       for (const { taskId } of told) if (!queued.includes(taskId)) workers.steer?.(taskId, { mode: "next" });
       for (const note of regroups) regroup(note);
-      for (const { record } of granted) if (record?.added) files.changed(record.grant, "granted");
       for (const { taskId } of stopped) workers.stopRun(taskId).catch((error) => log(`[${new Date().toISOString()}] Could not stop the agent of work:${taskId}: ${error.message}`));
     }
   };

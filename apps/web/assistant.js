@@ -1792,7 +1792,7 @@ function renderFiles() {
     || empty(files.place === "cloud" ? "Only the work folder." : "No folders yet. Agents change only their own copies.");
   $("files-read").innerHTML = files.readRoots.map((path, index) => `<div class="row"><div class="row-m"><span class="row-t mono">${escapeHtml(shortPath(path))}</span><span class="row-s">Read only</span></div>${index ? `<button class="lnk" type="button" data-unread="${escapeHtml(path)}">Remove</button>` : ""}</div>`).join("");
   $("files-status").textContent = files.runtime ?? "";
-  $("files-hidden-default").textContent = `Not hidden: secrets inside folders agents can only read, such as a .env file in another project, can be read. Always hidden: keys and credentials (${files.defaultHidden.filter((name) => /ssh|gnupg|aws|azure|gcloud|kube|netrc|credentials/.test(name)).join(", ")}), browser profiles, password managers, other AI tools' sign-ins, shell history, KenWise's own data, and .env files in folders agents can change.`;
+  $("files-hidden-default").textContent = `Always hidden: keys and credentials (${files.defaultHidden.filter((name) => /ssh|gnupg|aws|azure|gcloud|kube|netrc|credentials/.test(name)).join(", ")}), browser profiles, password managers, other AI tools' sign-ins, shell history, KenWise's own data, and .env files (up to five folders deep). Not hidden: other secrets in ordinary files inside folders agents can read—add their folder below.`;
   $("files-hidden").innerHTML = files.hidden.map((path) => `<div class="row"><div class="row-m"><span class="row-t mono">${escapeHtml(path)}</span></div><button class="lnk" type="button" data-unhide="${escapeHtml(path)}">Remove</button></div>`).join("") || "";
 }
 async function loadFiles() {

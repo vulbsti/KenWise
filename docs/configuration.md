@@ -63,13 +63,13 @@ An account that hits its usage limit is marked limited until its reset time, and
 ## Where KenWise runs, and what agents may change
 
 - `EV_PLACE` (default `local`): `local` is your own computer, `cloud` a machine you rent for KenWise. The installer writes it (`install.sh --place cloud`). The code is the same in both; the place only sets what agents see:
-  - **local**: each piece of work runs in its own container (its own system, tools and browser, where it may do anything). Your home is shown inside read-only at its real path; secret places are hidden (SSH and cloud keys, browser profiles, password managers, other AI tools' sign-ins, shell history, KenWise's own settings file and data, and `.env` files in folders agents can change). Agents change only their own workspace and the folders you let them change.
+  - **local**: each piece of work runs in its own container (its own system, tools and browser, where it may do anything). Your home is shown inside read-only at its real path; secret places are hidden (SSH and cloud keys, browser profiles, password managers, other AI tools' sign-ins, shell history, KenWise's own settings file and data, and `.env` files across both writable and read-only folders up to five levels deep). Agents change only their own workspace and the folders you let them change.
   - **cloud**: nothing of the machine's home is shown, and every piece of work may change one work folder, `EV_WORK_FOLDER` (default `~/work`).
 - Letting agents change a folder: Settings, Files, or tell KenWise in the conversation ("yes, you can edit ~/proj/site"); a grant made from your words shows under KenWise's reply with Take back. A grant lasts for all work, one goal, or one piece of work (until it is delivered), and can be taken back on the Files screen. Running work picks up a change at its next step. Nothing an agent or a web page says can make a folder writable. Without a grant, an agent works on a copy in its workspace and KenWise asks you before applying it.
 - Never writable: the secret places above and KenWise itself (its program and data). Your whole home, or a place you added to read, can be made writable only with your own click on the Files screen; even then KenWise's program and what your shell runs at start (`.bashrc`, `.zshrc`, `.profile`, `~/.local/bin` and the like) stay read-only.
-- Not hidden: a secret inside a folder agents can only read, such as a `.env` file in another project, can be read by them.
+- Not hidden: secrets stored in ordinary files outside the hidden places above (not named `.env` or `.env.*`), or `.env` files nested deeper than five folders, can still be read if they sit in a folder agents can read. Add any sensitive folder under Hidden from agents.
 - In the cloud, grants are not used: every piece of work may change the work folder.
-- If no docker or podman answers, work does not start and says so, and the Files screen says why.
+- If no docker or podman answers, or the `ev-openclaw` container image is not built yet, work does not start and says so, and the Files screen says why.
 - More places to read, and more to hide, are on the same screen.
 - `EV_CONTAINER_CLI` (default: `docker`, else `podman` if that is what is installed): the container command. Docker Desktop, OrbStack and Colima on macOS all provide `docker`. `EV_OPENCLAW_IMAGE` overrides the image name.
 - `EV_OPENCLAW_SANDBOX=host` runs agents uncontained, as you, with none of the above; agents, KenWise and the Files screen all say so. Only for testing.
@@ -78,8 +78,9 @@ An account that hits its usage limit is marked limited until its reset time, and
 
 KenWise only ever listens on the machine's loopback address, in the cloud too. Reach it privately:
 
-- **Tailscale** (recommended): put the machine on your tailnet, then `tailscale serve --bg 4317` on it. Open the address it prints from any of your devices, with `?token=` and the token from `kenwise status`.
+- **Tailscale** (recommended): put the machine on your tailnet, then `tailscale serve --bg 4317` on it. Open the address it prints from any of your devices, with `?token=` and the token from `kenwise status`. With `EV_PLACE=cloud`, KenWise accepts same-origin HTTPS requests from `*.ts.net` matching the proxy's `Host` / `X-Forwarded-Host` while still rejecting cross-site origins.
 - **SSH tunnel**: `ssh -N -L 4317:127.0.0.1:4317 yourmachine`, then open the link `kenwise status` prints on the machine, on your own computer.
+- **Other private reverse proxy** (or Tailscale in `local` mode): set `EV_ALLOWED_ORIGINS` to a comma-separated list of exact `https://…` origins (for example `EV_ALLOWED_ORIGINS=https://my-box.tail1234.ts.net`), then run `kenwise restart`.
 
 ### Moving between machines
 

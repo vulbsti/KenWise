@@ -259,7 +259,7 @@ export class OpenClawWorkerAdapter {
     const files = this.sandbox?.files?.() ?? null;
     if (this.sandbox) {
       // No container runtime, or a path that cannot be mounted safely: the run does not start, and says why.
-      const problem = await containerProblem(containers());
+      const problem = await containerProblem(containers(), this.sandbox.image);
       if (problem) return { runId, completion: Promise.resolve({ status: "failed", code: "CONTAINER_RUNTIME_MISSING", message: problem }) };
       try { mountArgs(files ?? {}, containers()); }
       catch (error) { return { runId, completion: Promise.resolve({ status: "failed", code: error.code ?? "UNSAFE_PATH", message: error.message }) }; }

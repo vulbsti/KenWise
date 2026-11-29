@@ -31,7 +31,7 @@ import { StandingResponsibilityStore } from "./lib/standing-responsibility.mjs";
 import { StandingResponsibilityRunner } from "./lib/standing-runner.mjs";
 import { StandingResponsibilityScheduler } from "./lib/standing-scheduler.mjs";
 import { assertLoopbackHost, ensurePrivateDirectorySync } from "./lib/file-permissions.mjs";
-import { localRequestRejection } from "./lib/local-request-guard.mjs";
+import { allowedOriginsFromEnv, localRequestRejection } from "./lib/local-request-guard.mjs";
 import { carriesToken, createDaemonToken, sessionCookie, tokenMatches } from "./lib/daemon-token.mjs";
 import { containerCli, containerProblem, createFiles, grantsFor, placeFromEnv } from "./lib/place.mjs";
 
@@ -108,14 +108,16 @@ const files = createFiles({
 const assistantWorkers = new AssistantWorkerService({ supervisor: assistantSupervisor, workerRoot: assistantWorkerRoot, onTaskSettled: postTaskUpdate, relay: modelRelay, accountWait: workerAccountWait, models: modelGuide, files });
 /** Running work a grant covers is told at its next step; its next turn starts with the folder mounted, or no longer. */
 async function filesChanged(grant, how) {
-  const shown = grant.path.startsWith(`${files.home}/`) ? `~/${grant.path.slice(files.home.length + 1)}` : grant.path;
+  const shown = grant.path === files.home ? "~" : grant.path.startsWith(`${files.home}/`) ? `~/${grant.path.slice(files.home.length + 1)}` : grant.path;
   for (const taskId of [...assistantWorkers.activeRuns.keys()]) {
+    const active = assistantWorkers.activeRuns.get(taskId);
+    if (!active || active.stopRequested || active.shutdownRequested) continue;
     const task = await assistantSupervisor.getTask(taskId).catch(() => null);
-    if (!task || !grantsFor([grant], task).length) continue;
+    if (!task || task.input?.capability !== "openclaw-general-v1" || !["running", "verifying"].includes(task.status) || !grantsFor([grant], task).length) continue;
     const text = how === "granted"
       ? `The person has let you change files in ${shown}. From your next step you can write there directly.`
       : `The person took back your permission to change ${shown}. From your next step it is read-only for you again; anything that still needs changing there, do on a copy in your workspace and say where it belongs.`;
-    assistantSupervisor.instruct({ taskId, text, source: `files:${grant.id}` });
+    assistantSupervisor.instruct({ taskId, text, source: `files:${grant.id}:${how}` });
     assistantWorkers.steer(taskId, { mode: "next" });
   }
 }
@@ -126,6 +128,7 @@ const githubStandingConnector = new GitHubPullRequestConnector();
 const config = {
   host: configuredHost,
   port: Number(process.env.EV_PORT ?? 4317),
+  allowedOrigins: allowedOriginsFromEnv(process.env),
   standingPollMs: Math.max(1_000, Number(process.env.EV_STANDING_POLL_MS ?? 60_000) || 60_000)
 };
 const standingScheduler = new StandingResponsibilityScheduler({
@@ -1126,7 +1129,15 @@ async function serveStatic(response, url) {
 }
 
 const server = createServer(async (request, response) => {
-  const rejection = localRequestRejection({ host: request.headers.host, origin: request.headers.origin, port: config.port });
+  const rejection = localRequestRejection({
+    host: request.headers.host,
+    origin: request.headers.origin,
+    forwardedHost: request.headers["x-forwarded-host"],
+    forwardedProto: request.headers["x-forwarded-proto"],
+    port: config.port,
+    place: files.place,
+    allowedOrigins: config.allowedOrigins
+  });
   if (rejection) return json(response, 403, { error: rejection, code: "NOT_LOCAL_REQUEST" });
   let url;
   try {

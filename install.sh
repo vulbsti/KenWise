@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/vulbsti/KenWise/main/install.sh | bash
 #
 # It puts KenWise in ~/.kenwise (KENWISE_HOME), installs its one npm dependency, builds the
-# container its agents run in (if docker is running), and links the `kenwise`
+# container its agents run in (if docker or podman is running), and links the `kenwise`
 # command into ~/.local/bin (KENWISE_BIN_DIR). It never uses sudo and installs
 # nothing system-wide. Run it again to update. Options (after `bash -s --`):
 #   --no-image        skip building the agent container
@@ -42,13 +42,20 @@ main() {
   have_node=$(node -p 'process.versions.node')
   version_ge "$have_node" "$need_node" || fail "KenWise needs Node.js $need_node or newer; you have $have_node. $(hint node)"
   ok "Node.js $have_node"
-  local docker_ok=""
-  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    docker_ok=yes; ok "docker is running"
+  local container_cli="" runtime_ok=""
+  if [ -n "${EV_CONTAINER_CLI:-}" ]; then
+    container_cli=$EV_CONTAINER_CLI
+  elif command -v docker >/dev/null 2>&1; then
+    container_cli=docker
+  elif command -v podman >/dev/null 2>&1; then
+    container_cli=podman
+  fi
+  if [ -n "$container_cli" ] && "$container_cli" info >/dev/null 2>&1; then
+    runtime_ok=yes; ok "$container_cli is running"
   else
-    local why="docker is not installed"
-    command -v docker >/dev/null 2>&1 && why="docker is installed but not running (or your user cannot use it)"
-    warn "$why. KenWise's agents run in a container, so KenWise can talk but not do work until docker runs. $(hint docker)"
+    local why="No docker or podman is installed"
+    [ -n "$container_cli" ] && why="$container_cli is installed but not running (or your user cannot use it)"
+    warn "$why. KenWise's agents run in a container, so KenWise can talk but not do work until docker or podman runs. $(hint container)"
   fi
 
   if [ -d "$home/.git" ]; then
@@ -77,9 +84,9 @@ main() {
     ok "KenWise runs here as: $place"
   fi
 
-  if [ -n "$build_image" ] && [ -n "$docker_ok" ]; then
+  if [ -n "$build_image" ] && [ -n "$runtime_ok" ]; then
     say "Building the agent container (a few minutes the first time)"
-    (cd "$home" && docker build --quiet -t "${EV_OPENCLAW_IMAGE:-ev-openclaw}" docker/openclaw >/dev/null)
+    (cd "$home" && "$container_cli" build --quiet -t "${EV_OPENCLAW_IMAGE:-ev-openclaw}" docker/openclaw >/dev/null)
     ok "Agent container built"
   fi
 
@@ -91,12 +98,13 @@ main() {
   echo "KenWise is installed. Next:"
   if grep -q '^OPENCODE_API=$' "$home/.env"; then echo "  Put your model key in $home/.env (OPENCODE_API=...)."; fi
   echo "  Run: kenwise open"
-  if [ -z "$docker_ok" ]; then echo "  Then start docker and run: kenwise update   (builds the agent container)"; fi
+  if [ -z "$runtime_ok" ]; then echo "  Then start docker or podman and run: kenwise update   (builds the agent container)"; fi
   if grep -q '^EV_PLACE=cloud' "$home/.env"; then
     echo
     echo "KenWise listens only on this machine. To reach it from your own devices:"
     echo "  Tailscale:  tailscale serve --bg 4317   (then open the address it prints, with ?token= from kenwise status)"
     echo "  SSH:        ssh -N -L 4317:127.0.0.1:4317 <this machine>   (then open the kenwise status link on your computer)"
+    echo "  Other proxy: set EV_ALLOWED_ORIGINS=https://your-host in $home/.env and run: kenwise restart"
   fi
   case ":$PATH:" in
     *":$bin_dir:"*) ;;
@@ -117,10 +125,10 @@ hint() {
   case "$os:$1" in
     macos:git) echo "Install it with: xcode-select --install" ;;
     macos:node) echo "Install it with: brew install node (https://brew.sh), or from https://nodejs.org" ;;
-    macos:docker) echo "Install and start Docker Desktop, OrbStack or colima." ;;
+    macos:container) echo "Install and start Docker Desktop, OrbStack or colima." ;;
     linux:git) echo "Install it with your package manager, e.g. sudo apt install git" ;;
     linux:node) echo "Install it from https://nodejs.org/en/download (nvm or fnm work too)." ;;
-    linux:docker) echo "See https://docs.docker.com/engine/install/, and make sure your user can run docker." ;;
+    linux:container) echo "Install Docker Engine (https://docs.docker.com/engine/install/) or Podman, and make sure your user can run it." ;;
   esac
 }
 

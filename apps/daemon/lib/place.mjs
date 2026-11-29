@@ -37,19 +37,22 @@ export function placeFromEnv(env = process.env) {
  * read the rest of it. A list, so the person can add to it in settings.
  */
 export const DEFAULT_HIDDEN = [
-  ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+  ".env", ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
   ".config/gh", ".config/hub", ".password-store", ".local/share/keyrings", "Library/Keychains",
   ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".config/1Password", ".config/Bitwarden",
   "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Application Support/BraveSoftware",
   "Library/Application Support/Microsoft Edge", "Library/Safari", "Library/Cookies", "Library/Group Containers/2BUA8C4S2C.com.1password",
-  ".claude", ".claude.json", ".codex", ".config/opencode", ".local/share/opencode", ".openclaw", ".pi",
+  ".claude", ".claude.json", ".codex", ".config/opencode", ".local/share/opencode", ".openclaw", ".pi", ".t3",
   ".bash_history", ".zsh_history", ".python_history", ".node_repl_history", ".local/share/fish/fish_history"
 ];
 
-/** Inside a folder the agent may write, these files are hidden too (project secrets). */
+/** Project secret files hidden across both writable and readable folders. */
 const PROJECT_SECRETS = /^\.env(\..+)?$/;
 const PROJECT_SECRETS_KEEP = /\.(example|sample|template|dist)$/;
-const SCAN_SKIP = new Set(["node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build", ".next", "target"]);
+const SCAN_SKIP = new Set([
+  "node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build", ".next", "target",
+  ".cache", ".npm", ".cargo", ".rustup", "Library", ".Trash", "snap"
+]);
 
 export const SCOPES = ["always", "goal", "work"];
 
@@ -101,20 +104,38 @@ export function grantsFor(grants, task) {
   return grants.filter((grant) => grant.scope === "always" || (grant.scope === "work" && grant.workId === task?.taskId) || (grant.scope === "goal" && grant.goal === goal));
 }
 
-/** `.env` files in a writable folder, a few levels down, skipping dependency folders. */
-function projectSecrets(root, depth = 3) {
+/** `.env` files across writable and readable folders, walked breadth-first up to `depth` levels with caps so startup stays fast. */
+function projectSecrets(roots, { depth = 5, maxFiles = 200, maxDirs = 5_000, skipDirs = new Set() } = {}) {
   const found = [];
-  const walk = (dir, level) => {
-    let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      if (found.length >= 200) return;
-      const path = join(dir, entry.name);
-      if (entry.isFile() && PROJECT_SECRETS.test(entry.name) && !PROJECT_SECRETS_KEEP.test(entry.name)) found.push(path);
-      else if (entry.isDirectory() && level < depth && !SCAN_SKIP.has(entry.name)) walk(path, level + 1);
+  const visited = new Set();
+  let scanned = 0;
+  for (const root of roots) {
+    if (found.length >= maxFiles || scanned >= maxDirs) break;
+    const queue = [[root, 0]];
+    for (let index = 0; index < queue.length; index++) {
+      if (found.length >= maxFiles || scanned >= maxDirs) break;
+      const [dir, level] = queue[index];
+      const canonical = real(dir) ?? dir;
+      if (visited.has(canonical) || skipDirs.has(canonical)) continue;
+      visited.add(canonical);
+      scanned++;
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const entry of entries) {
+        if (found.length >= maxFiles) break;
+        const path = join(dir, entry.name);
+        if (PROJECT_SECRETS.test(entry.name) && !PROJECT_SECRETS_KEEP.test(entry.name)) {
+          if (entry.isFile()) found.push(path);
+          else if (entry.isSymbolicLink()) {
+            const target = real(path);
+            try { if (target && lstatSync(target).isFile()) found.push(target); } catch {}
+          }
+        } else if (entry.isDirectory() && level < depth && !SCAN_SKIP.has(entry.name)) {
+          queue.push([path, level + 1]);
+        }
+      }
     }
-  };
-  walk(root, 0);
+  }
   return found;
 }
 
@@ -154,13 +175,17 @@ export function containerFiles({ place, settings, task, home = homedir(), privat
   };
   if (read.length) for (const name of [...DEFAULT_HIDDEN, ...files.hidden]) for (const root of read) hide(isAbsolute(expandHome(name, home)) ? expandHome(name, home) : join(root, name));
   for (const path of privatePaths) hide(path);
-  for (const root of write) for (const path of projectSecrets(root)) hide(path);
+  const skipDirs = new Set(hiddenDirs);
+  for (const path of projectSecrets([...write, ...read], { skipDirs })) hide(path);
+  const uniqueHiddenDirs = [...new Set(hiddenDirs)];
+  // Files inside an already-hidden directory are invisible under its tmpfs mount and must not be bind-mounted separately.
+  const uniqueHiddenFiles = [...new Set(hiddenFiles)].filter((file) => !uniqueHiddenDirs.some((dir) => inside(dir, file)));
   // A hidden folder wins over a grant inside it: the grant is dropped, not the hiding.
-  const writable = write.filter((path) => !hiddenDirs.some((dir) => inside(dir, path)));
+  const writable = write.filter((path) => !uniqueHiddenDirs.some((dir) => inside(dir, path)));
   const readOnly = [...new Set([...programPaths, ...START_FILES.map((name) => join(home, name))].map(real).filter(Boolean))]
-    .filter((path) => writable.some((root) => inside(root, path)) && !hiddenDirs.some((dir) => inside(dir, path)) && !hiddenFiles.includes(path));
+    .filter((path) => writable.some((root) => inside(root, path)) && !uniqueHiddenDirs.some((dir) => inside(dir, path)) && !uniqueHiddenFiles.includes(path));
   // A folder both read and granted is mounted once, writable.
-  return { read: read.filter((path) => !writable.includes(path)), write: writable, readOnly, hiddenDirs: [...new Set(hiddenDirs)], hiddenFiles: [...new Set(hiddenFiles)] };
+  return { read: read.filter((path) => !writable.includes(path)), write: writable, readOnly, hiddenDirs: uniqueHiddenDirs, hiddenFiles: uniqueHiddenFiles };
 }
 
 /**
@@ -229,17 +254,23 @@ export const isPodman = (cli) => /(^|\/)podman$/.test(cli);
  * Why agents cannot be started in a container right now, in the person's
  * terms, or null when the runtime answers. Asked again at most once a minute.
  */
-let probed = { at: 0, problem: null, cli: null };
-export async function containerProblem(cli) {
-  if (probed.cli === cli && Date.now() - probed.at < 60_000) return probed.problem;
+let probed = { at: 0, problem: null, cli: null, image: null };
+export async function containerProblem(cli, image = process.env.EV_OPENCLAW_IMAGE || "ev-openclaw") {
+  if (probed.cli === cli && probed.image === image && Date.now() - probed.at < 60_000) return probed.problem;
   const problem = await new Promise((done) => {
     execFile(cli, ["info"], { timeout: 15_000 }, (error) => {
-      if (!error) return done(null);
-      if (error.code === "ENOENT") return done(`No docker or podman is installed, and KenWise runs every agent in a container of its own. Install Docker Desktop, OrbStack or Colima on a Mac, Docker Engine or Podman on Linux, then run: kenwise update`);
-      done(`${cli} is installed but not answering (is it running, and may your user use it?). Start it, then the work carries on.`);
+      if (error) {
+        if (error.code === "ENOENT") return done(`No docker or podman is installed, and KenWise runs every agent in a container of its own. Install Docker Desktop, OrbStack or Colima on a Mac, Docker Engine or Podman on Linux, then run: kenwise update`);
+        return done(`${cli} is installed but not answering (is it running, and may your user use it?). Start it, then the work carries on.`);
+      }
+      if (!image) return done(null);
+      execFile(cli, ["image", "inspect", image], { timeout: 15_000 }, (inspectError) => {
+        if (!inspectError) return done(null);
+        done(`The agent container image (${image}) is not built yet. Run: kenwise update (or npm run openclaw:image).`);
+      });
     });
   });
-  probed = { at: Date.now(), problem, cli };
+  probed = { at: Date.now(), problem, cli, image };
   return problem;
 }
 

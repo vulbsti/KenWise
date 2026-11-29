@@ -12,7 +12,7 @@
   "scripts": {
     "test": "node --test apps/daemon/tests/*.test.mjs",
     "start": "node apps/daemon/server.mjs",
-    "openclaw:image": "docker build -t ev-openclaw docker/openclaw",
+    "openclaw:image": "sh -c 'cli=\"${EV_CONTAINER_CLI:-}\"; if [ -z \"$cli\" ]; then if command -v docker >/dev/null 2>&1; then cli=docker; elif command -v podman >/dev/null 2>&1; then cli=podman; else cli=docker; fi; fi; exec \"$cli\" build -t \"${EV_OPENCLAW_IMAGE:-ev-openclaw}\" docker/openclaw'",
     "verify": "node verify/run.mjs",
     "qa": "node scripts/run-qa-scenarios.mjs",
     "qa:arc": "node scripts/run-qa-arc.mjs"

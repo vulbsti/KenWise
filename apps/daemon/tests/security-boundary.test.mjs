@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -7,7 +7,7 @@ import test from "node:test";
 import { AssistantSupervisor } from "../lib/assistant-supervisor.mjs";
 import { openStore } from "../lib/store.mjs";
 import { assertLoopbackHost, PRIVATE_MODES, securePrivateTreeSync } from "../lib/file-permissions.mjs";
-import { localRequestRejection } from "../lib/local-request-guard.mjs";
+import { allowedOriginsFromEnv, localRequestRejection } from "../lib/local-request-guard.mjs";
 import { openClawCommand } from "../lib/openclaw-worker-adapter.mjs";
 import { createFiles } from "../lib/place.mjs";
 
@@ -60,10 +60,17 @@ test("unauthenticated daemon host validation fails closed for non-loopback binds
   assert.throws(() => assertLoopbackHost("192.168.1.10"), { code: "EV_HOST_NOT_LOOPBACK" });
 });
 
-test("local request guard admits only this daemon's loopback Host and Origin", () => {
+test("local request guard admits only this daemon's loopback Host and Origin, plus same-origin cloud Tailscale or explicit origins", () => {
   const port = 4317;
   for (const host of ["127.0.0.1:4317", "localhost:4317", "[::1]:4317"]) assert.equal(localRequestRejection({ host, port }), null, host);
   assert.equal(localRequestRejection({ host: "127.0.0.1:4317", origin: "http://localhost:4317", port }), null);
+  // Cloud mode behind `tailscale serve --bg 4317`: same-origin HTTPS *.ts.net works whether Host is preserved or rewritten to loopback.
+  assert.equal(localRequestRejection({ host: "box.tail1234.ts.net", origin: "https://box.tail1234.ts.net", port, place: "cloud" }), null);
+  assert.equal(localRequestRejection({ host: "127.0.0.1:4317", forwardedHost: "box.tail1234.ts.net", forwardedProto: "https", origin: "https://box.tail1234.ts.net", port, place: "cloud" }), null);
+  // Explicit EV_ALLOWED_ORIGINS allows a named private proxy origin in either place.
+  const allowedOrigins = allowedOriginsFromEnv({ EV_ALLOWED_ORIGINS: "https://kenwise.example.com" });
+  assert.equal(localRequestRejection({ host: "127.0.0.1:4317", origin: "https://kenwise.example.com", port, allowedOrigins }), null);
+  assert.equal(localRequestRejection({ host: "kenwise.example.com", origin: "https://kenwise.example.com", port, allowedOrigins }), null);
   const rejected = [
     { host: undefined },
     { host: "a b" },
@@ -72,7 +79,13 @@ test("local request guard admits only this daemon's loopback Host and Origin", (
     { host: "127.0.0.1:9999" },
     { host: "127.0.0.1:4317", origin: "https://evil.example" },
     { host: "127.0.0.1:4317", origin: "null" },
-    { host: "127.0.0.1:4317", origin: "http://127.0.0.1:5000" }
+    { host: "127.0.0.1:4317", origin: "http://127.0.0.1:5000" },
+    { host: "box.tail1234.ts.net", origin: "https://box.tail1234.ts.net", place: "local" },
+    { host: "box.tail1234.ts.net", origin: "https://other.tail1234.ts.net", place: "cloud" },
+    { host: "127.0.0.1:4317", forwardedHost: "box.tail1234.ts.net", origin: "https://evil.example", place: "cloud" },
+    { host: "127.0.0.1:4317", origin: "https://box.tail1234.ts.net", place: "cloud" },
+    { host: "box.tail1234.ts.net", origin: "http://box.tail1234.ts.net", place: "cloud" },
+    { host: "127.0.0.1:4317", forwardedHost: "other.example.com", origin: "https://kenwise.example.com", allowedOrigins }
   ];
   for (const request of rejected) assert.ok(localRequestRejection({ ...request, port }), JSON.stringify(request));
 });
@@ -92,10 +105,14 @@ test("a sandboxed OpenClaw worker mounts only its goal, its config and its own h
 test("on the person's computer an agent reads the home, never its secrets or KenWise, and writes only what was granted", async () => {
   const home = await mkdtemp(join(tmpdir(), "ev-home-"));
   try {
-    for (const dir of [".ssh", "proj/site", "docs", "kenwise/data/work/goal", "kenwise/apps"]) await mkdir(join(home, dir), { recursive: true });
+    for (const dir of [".ssh", "proj/site", "proj/other", "docs", "kenwise/data/work/goal", "kenwise/apps"]) await mkdir(join(home, dir), { recursive: true });
+    await writeFile(join(home, ".env"), "HOME_SECRET=1");
     await writeFile(join(home, ".netrc"), "pw");
     await writeFile(join(home, ".bashrc"), "");
     await writeFile(join(home, "proj/site/.env"), "SECRET=1");
+    await writeFile(join(home, "proj/other/secret.env"), "LINKED=1");
+    await symlink(join(home, "proj/other/secret.env"), join(home, "proj/other/.env"));
+    await writeFile(join(home, "kenwise/data/.env"), "DATA_SECRET=1");
     const saved = new Map();
     const files = createFiles({ store: { setting: (key) => saved.get(key), saveSetting: (key, value) => saved.set(key, value) }, place: "local", home,
       privatePaths: [join(home, "kenwise/data")], programPaths: [join(home, "kenwise")] });
@@ -110,7 +127,10 @@ test("on the person's computer an agent reads the home, never its secrets or Ken
     const before = mounts(files.forTask(task));
     assert.ok(before.some((mount) => mount.type === "bind" && mount.dst === home && mount.readonly), "the home is not shown read-only");
     for (const secret of [".ssh", "kenwise/data"]) assert.ok(before.some((mount) => mount.type === "tmpfs" && mount.dst === join(home, secret)), `${secret} is not hidden`);
-    assert.ok(before.some((mount) => mount.src === "/dev/null" && mount.dst === join(home, ".netrc")), ".netrc is not hidden");
+    for (const secretFile of [".netrc", ".env", "proj/site/.env", "proj/other/secret.env"]) {
+      assert.ok(before.some((mount) => mount.src === "/dev/null" && mount.dst === join(home, secretFile)), `${secretFile} is not hidden in read-only home`);
+    }
+    assert.ok(!before.some((mount) => mount.dst === join(home, "kenwise/data/.env")), "file inside tmpfs-hidden dir should not get a redundant bind mount");
     assert.deepEqual(writable(before), [], "something of the machine is writable without a grant");
     assert.throws(() => files.grant({ folder: "~/.ssh", source: "settings" }), /hidden/);
     assert.throws(() => files.grant({ folder: "~/kenwise/apps", source: "settings" }), /KenWise itself/);
