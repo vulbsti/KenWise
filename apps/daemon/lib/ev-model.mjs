@@ -153,6 +153,7 @@ function listening(fetchImpl, heard, quiet, seen) {
  */
 let fallbackModel = null;
 export function useFallbackModel(pick) { fallbackModel = pick; }
+export const currentFallbackModel = () => fallbackModel?.() ?? null;
 const setFor = (role, env) => Boolean(env.EV_MODEL || env[`EV_MODEL_${(ROLES[role] ?? String(role ?? "")).toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`]);
 
 export async function modelTurn({ context, session, code, label, role = label, spec = null, apiKey, env = process.env, workId = null, conversationId = null, noSwitch = false, ...rest }) {
@@ -222,7 +223,7 @@ async function turnOn({ context, parse = (text) => text, session, code, label, s
     let message;
     try {
       message = await providerFor(model).complete(model, context, {
-        ...(apiKey ? { apiKey } : {}), sessionId: session, maxTokens: model.maxTokens, maxRetries: 0,
+        ...(apiKey ? { apiKey } : {}), ...(model.maxTokens > 0 ? { maxTokens: model.maxTokens } : {}), sessionId: session, maxRetries: 0,
         signal: AbortSignal.any([quiet.signal, ...(signal ? [signal] : [])]),
         identity: { userAgent: { custom: `ev-${label}/0.2` } },
         // Seen here because the provider SDKs throw away the status of a failed reply.
@@ -283,7 +284,7 @@ export async function tryKey(providerId, key, { env = process.env, fetchImpl } =
   if (!model) return { ok: false, status: null, error: `EV knows no model of ${providerId} to try the key on` };
   let status = null;
   const message = await providerFor(model).complete(model, { messages: [userMessage("Reply with the word ok.")] }, {
-    apiKey: key, maxTokens: 16, maxRetries: 0, signal: AbortSignal.timeout(60_000),
+    ...(key || !connections.isOwn(providerId) ? { apiKey: key } : {}), maxTokens: 16, maxRetries: 0, signal: AbortSignal.timeout(60_000),
     identity: { userAgent: { custom: "ev-connection-test/0.2" } },
     fetch: async (url, init) => { const response = await (fetchImpl ?? fetch)(url, init); status = response.status; return response; }
   });

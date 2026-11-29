@@ -236,7 +236,13 @@ export class ModelGuide {
     for (const record of records) {
       try { this.routes.pick(record, "AGENT_MODEL_UNAVAILABLE", { sameApi: true }); return record; } catch {}
     }
-    return records[0] ?? this._default() ?? workerModel();
+    if (records.length) return records[0];
+    const fallback = this._default();
+    if (!this.env.EV_OPENCLAW_MODEL && !this.env.EV_MODEL && (!fallback || !this.routes.routes(fallback).length)) {
+      const reachable = this.fallback();
+      if (reachable) return reachable;
+    }
+    return fallback ?? workerModel();
   }
 
   /** The reviewer's model: its own, unless that is the one that did the work and EV named another. Null means its own. */

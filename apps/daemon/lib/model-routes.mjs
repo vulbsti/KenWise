@@ -154,7 +154,7 @@ export class ModelRoutes {
     }
     return found.map((record) => {
       const connection = this.connections.serving(record.provider);
-      return connection && { model: record, connection, subscription: connection.method === "oauth" || PLAN_PROVIDERS.has(record.provider) };
+      return connection && { model: record, connection, subscription: connection.method === "oauth" || PLAN_PROVIDERS.has(record.provider) || Boolean(this.connections.isOwn?.(record.provider)) };
     }).filter(Boolean);
   }
 

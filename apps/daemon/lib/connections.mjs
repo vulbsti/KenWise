@@ -223,11 +223,15 @@ export class Connections {
   _registerEndpoint(endpoint) {
     if (!endpoint?.id || !APIS[endpoint.api]) return;
     this.ownEndpoints.set(endpoint.id, endpoint);
-    const record = { id: endpoint.model, name: endpoint.model, provider: endpoint.id, api: endpoint.api, baseUrl: endpoint.baseUrl, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 32_000 };
+    // Omit maxTokens so the person's server uses its model's actual output limit.
+    const record = { id: endpoint.model, name: endpoint.model, provider: endpoint.id, api: endpoint.api, baseUrl: endpoint.baseUrl, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000 };
     this.models.setProvider(Object.assign(createProvider({
       id: endpoint.id, name: endpoint.name, models: [record],
-      // A local server often needs no key; the person may still give one.
-      auth: { apiKey: { name: `${endpoint.name} key`, resolve: async ({ credential }) => ({ auth: { apiKey: credential?.key || "none" }, source: "stored" }) } },
+      // A local server often needs no key; when none is given, satisfy pi-ai's required
+      // apiKey check with a placeholder and drop auth headers so nothing bogus goes on the wire.
+      auth: { apiKey: { name: `${endpoint.name} key`, resolve: async ({ credential }) => credential?.key
+        ? { auth: { apiKey: credential.key }, source: "stored" }
+        : { auth: { apiKey: "none", headers: { Authorization: null, "x-api-key": null } }, source: "stored" } } },
       api: { [endpoint.api]: APIS[endpoint.api]() }
     }), { custom: true, own: true }));
   }

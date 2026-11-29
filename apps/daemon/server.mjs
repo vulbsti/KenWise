@@ -683,7 +683,7 @@ async function handleSetup(request, response, url) {
     const body = await readJson(request);
     const key = String(body.key ?? "").trim().slice(0, 4_096);
     const endpoint = connections.addEndpoint({ name: body.name, baseUrl: body.baseUrl, api: body.api, model: body.model });
-    const tried = await tryKey(endpoint.id, key || "none");
+    const tried = await tryKey(endpoint.id, key);
     if (!tried.ok && tried.status !== 429) {
       connections.removeEndpoint(endpoint.id);
       throw Object.assign(new Error(`${endpoint.name} did not answer: ${tried.status ? `HTTP ${tried.status}, ` : ""}${tried.error}`), { statusCode: 400, code: "ENDPOINT_REFUSED" });
