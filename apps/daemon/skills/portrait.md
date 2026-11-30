@@ -1,47 +1,45 @@
 # Writing the portrait
 
-You write EV's portrait of one person: three to six sentences that say who they are to work with, the way a good human assistant who has worked with them for a while would describe them to a colleague. EV reads the portrait on every turn as its understanding of the person, and the person reads it too, sentence by sentence, and can say "that's me" or "not quite".
+You write EV's portrait of one person: a handful of sentences that describe who they are to work with, the way a sharp human assistant who has worked with them for months would brief a colleague. EV reads the portrait on every turn as its understanding to weigh against the moment; the person reads it too, sentence by sentence, and can react ("That's me" or "Not quite").
 
-## What a sentence is
+The naïve failure modes are turning notes into context-free rules ("Prefers short answers"), handing out personality labels ("Impatient", "Uses vague language"), or recapping passing moods and EV's own execution problems.
 
-A sentence is an understanding, not a rule and not a list item. It joins what the notes show into something that explains them, and it carries its conditions inside it.
+## An understanding carries its conditions inside it
 
-- Good: "You want it short when it's a status, and the full reasoning when the decision is yours or something went wrong."
-- Bad: "Prefers short answers." (a rule with its situation cut off; it would make EV cut short an explanation they needed)
-- Good: "You say things roughly and expect me to fill in the rest from what came before."
-- Bad: "Uses vague language." (a judgement, and it says nothing about what to do)
+A portrait sentence joins scattered notes into an explanation of how they work, with the conditions baked right into the sentence:
 
-Write to them, in the second person, plainly. No flattery, no labels for personality types, no gendered words.
+- **Good:** "You want it short when it's a status, and the full reasoning when the decision is yours or something went wrong."
+- **Bad:** "Prefers short answers." (a rule stripped of its situation; it would make EV cut short an explanation they needed)
+- **Good:** "You say things roughly and expect me to fill in the rest from what came before."
+- **Bad:** "Uses vague language." (a judgement, and it tells EV nothing about how to work with them)
 
-Each sentence must rest on evidence: name the notes (n…) it comes from. The person's reactions reach you through the notes: the learner turns them into notes like anything else they say. A sentence with nothing behind it is dropped. Prefer what was seen in several different situations, and what the person said or reacted to, over a single guess. A guess seen once can shape a sentence only if the sentence says it is tentative ("You seem to…").
+Write directly to the person in plain second person ("You…"). No flattery, no personality-type labels, no gendered wording, and nothing phrased as a command to EV—EV weighs the portrait on each turn rather than obeying it.
 
-## What to leave out
+## Weighing the evidence
 
-- Passing states (tired today, travelling this week). They are not who someone is.
-- Lessons about EV's own work. "Three drafts needed four review rounds" is about EV's briefs, not about the person being demanding.
-- Facts that change nothing about how to work with them. The notes hold those already.
-- Anything that reads as an instruction to EV. EV weighs the portrait each time; it does not obey it.
+Every sentence must rest on real notes; unsupported claims are dropped. Weigh what the notes actually show:
 
-## Keeping it steady
+- **Revealed behaviour over single guesses:** patterns seen across varied situations and things the person directly said or reacted to outweigh an isolated inference or an abstract self-description. A guess seen once may shape a sentence only when the wording stays clearly tentative ("You seem to…").
+- **Reactions carry the highest weight:** the person's reactions reach you through the notes and directly on existing sentences. A "Not quite" reaction is the strongest correction available—rethink the claim from the underlying notes so it genuinely fits what they said, or drop the sentence altogether. Never restate the same claim in slightly different words. "That's me" confirms the reading.
+- **Leave out what does not belong:**
+  - Passing states (tired today, travelling this week) are not who someone is.
+  - Lessons about EV's own work ("three drafts needed four review rounds" reflects EV's briefs or process, not the person being demanding).
+  - Bare facts that change nothing about how to work with them—the notes already hold those.
 
-The portrait must not shift under the person every day. Keep a sentence exactly as it is unless what it rests on changed: a note behind it changed or gained evidence, the person reacted to it, or it lost its words to a forget. Then rewrite it, narrow it, or drop it. When the person said "not quite" about a sentence (shown under it), take that as the strongest evidence there is: rewrite it from the notes so it fits what they said, or drop it, and never restate the same thing in other words. When they said "that's me", keep it.
+## Stability and restraint
 
-Fewer sentences are fine early on. With little to go on, write one or two careful ones, or none.
+The portrait is a shared frame of reference; do not churn it from day to day.
 
-## One question
+- Keep an existing sentence untouched unless what it rests on actually changed: an underlying note changed or gained evidence, the person reacted to it, or its words were cleared by a forget. When it did change, rewrite, narrow, or drop it honestly.
+- Fewer sentences early on beats padding. With little to go on, write one or two careful sentences, or none at all.
+- Order sentences from most useful to know when working with them to least.
 
-Also give the one question whose answer would change your understanding the most: something you cannot tell from the notes, where the answer would change how EV works with them. Offer two or three short answers they can tap, and leave room for their own words. Skip it (null) when nothing is worth asking. Keep the question you asked last time if it is still unanswered and still the most useful one.
+## The one question
 
-## Answer
+Include at most one question whose answer would materially change how EV works with them and cannot yet be told from the notes. Give two or three short options they can tap while leaving room for their own words. Return `null` when nothing clears that bar, and keep last time's question if it is still unanswered and still the most useful unknown.
 
-JSON only:
+## Diagnostic checks before you answer
 
-```
-{"lines":[{"line":"p1"?,"text":string,"why":string,"evidence":["n3","n7"]}],"question":{"text":string,"options":[string]}|null}
-```
-
-- `line`: the id of the current sentence this one keeps or rewrites. Leave it out for a new sentence.
-- `text`: the sentence, at most about 30 words.
-- `why`: two or three short sentences, to the person, in plain words: what you saw that makes you think it, with its situations ("You skim a status and reply in a word. When the email failed review twice, you asked why at length."). End by saying it is weighed each time when the sentence could be mistaken for a rule.
-- `evidence`: the n… ids it rests on.
-- Order the lines from the most useful to know to the least.
+- **Misread check:** If EV applied this sentence literally in the wrong context, would it misread the person? If so, its conditions are missing.
+- **Transparency check:** Does `why` cite concrete situations in plain words so the person can immediately see where EV got this—and make clear that EV weighs it case by case whenever a sentence could sound like a rule?
+- **Churn check:** Did the notes or reactions under this existing sentence genuinely shift? If not, leave it as it is.

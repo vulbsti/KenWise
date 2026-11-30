@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { currentRoutes, modelSettings } from "./ev-model.mjs";
+import { currentFallbackModel, currentRoutes, modelSettings } from "./ev-model.mjs";
 import { FORWARDER } from "./model-relay.mjs";
 import { ensurePrivateDirectorySync } from "./file-permissions.mjs";
 import { publicUsage } from "./pi-worker-adapter.mjs";
@@ -28,9 +28,22 @@ export const workerModel = () => modelSettings(process.env, process.env.EV_OPENC
 const RELAY_PORT_IN_CONTAINER = 4319;
 
 /** What an agent's model waits for (every route limited, a sign-in, no account), or null when a route is usable. */
-export function workerAccountWait(model = workerModel(), taskId = null) {
-  try { currentRoutes().pick(model, "AGENT_MODEL_UNAVAILABLE", { sameApi: true, subject: taskId ? `work:${taskId}` : null }); return null; }
-  catch (error) { return error.wait ?? null; }
+export function workerAccountWait(model = null, taskId = null) {
+  const explicit = Boolean(model);
+  const target = model ?? workerModel();
+  const options = { sameApi: true, subject: taskId ? `work:${taskId}` : null };
+  try { currentRoutes().pick(target, "AGENT_MODEL_UNAVAILABLE", options); return null; }
+  catch (error) {
+    // With no explicit model and no account for the default, agents use a reachable fallback model.
+    if (error.wait?.reason === "none" && !explicit && !process.env.EV_OPENCLAW_MODEL && !process.env.EV_MODEL) {
+      const other = currentFallbackModel();
+      if (other && `${other.provider}/${other.id}` !== `${target.provider}/${target.id}`) {
+        try { currentRoutes().pick(other, "AGENT_MODEL_UNAVAILABLE", options); return null; }
+        catch (fallbackError) { return fallbackError.wait ?? null; }
+      }
+    }
+    return error.wait ?? null;
+  }
 }
 
 // Key-free web search. The ev-openclaw image bakes the DuckDuckGo plugin in;

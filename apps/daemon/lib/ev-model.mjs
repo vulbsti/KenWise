@@ -145,6 +145,17 @@ function listening(fetchImpl, heard, quiet, seen) {
  * `parse(text, message)` gives `value`; a reply it rejects is retried like a
  * provider blip. Throws an error with `code` once retries are spent.
  */
+/**
+ * When no model is set for a role (no EV_MODEL or EV_MODEL_<ROLE>) and the
+ * default has no account at all, the call goes to a model the person can
+ * reach instead (the model guide's choice: their own endpoints and
+ * subscriptions first). Set by the daemon.
+ */
+let fallbackModel = null;
+export function useFallbackModel(pick) { fallbackModel = pick; }
+export const currentFallbackModel = () => fallbackModel?.() ?? null;
+const setFor = (role, env) => Boolean(env.EV_MODEL || env[`EV_MODEL_${(ROLES[role] ?? String(role ?? "")).toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`]);
+
 export async function modelTurn({ context, session, code, label, role = label, spec = null, apiKey, env = process.env, workId = null, conversationId = null, noSwitch = false, ...rest }) {
   let asked;
   // `spec` (provider/model) overrides the role's model, as when a reviewer should not be the worker's model.
@@ -160,6 +171,11 @@ export async function modelTurn({ context, session, code, label, role = label, s
     // One turn of EV's stays on one route while it can (the provider's prompt cache).
     try { route = routes.pick(asked, code, { stick: session ? `${label}:${session}` : null, subject }); }
     catch (error) {
+      // Nothing reaches the default model at all, and the person never named one: think with one they can reach.
+      if (error.wait?.reason === "none" && !spec && !setFor(role, env) && fallbackModel) {
+        const other = fallbackModel();
+        if (other && `${other.provider}/${other.id}` !== `${asked.provider}/${asked.id}`) { asked = other; continue; }
+      }
       // A subscription ran out and only a paid route is left: weigh it once (limit-decision.mjs), then look again.
       if (!error.paid || noSwitch || !routes.decider?.open(subject, error.limited)) throw error;
       await routes.decider.decide({ subject, limited: error.limited, paid: error.paid, personWaiting: label === "main-agent", title: label, conversationId });
@@ -207,7 +223,7 @@ async function turnOn({ context, parse = (text) => text, session, code, label, s
     let message;
     try {
       message = await providerFor(model).complete(model, context, {
-        ...(apiKey ? { apiKey } : {}), sessionId: session, maxTokens: model.maxTokens, maxRetries: 0,
+        ...(apiKey ? { apiKey } : {}), ...(model.maxTokens > 0 ? { maxTokens: model.maxTokens } : {}), sessionId: session, maxRetries: 0,
         signal: AbortSignal.any([quiet.signal, ...(signal ? [signal] : [])]),
         identity: { userAgent: { custom: `ev-${label}/0.2` } },
         // Seen here because the provider SDKs throw away the status of a failed reply.
@@ -268,7 +284,7 @@ export async function tryKey(providerId, key, { env = process.env, fetchImpl } =
   if (!model) return { ok: false, status: null, error: `EV knows no model of ${providerId} to try the key on` };
   let status = null;
   const message = await providerFor(model).complete(model, { messages: [userMessage("Reply with the word ok.")] }, {
-    apiKey: key, maxTokens: 16, maxRetries: 0, signal: AbortSignal.timeout(60_000),
+    ...(key || !connections.isOwn(providerId) ? { apiKey: key } : {}), maxTokens: 16, maxRetries: 0, signal: AbortSignal.timeout(60_000),
     identity: { userAgent: { custom: "ev-connection-test/0.2" } },
     fetch: async (url, init) => { const response = await (fetchImpl ?? fetch)(url, init); status = response.status; return response; }
   });
