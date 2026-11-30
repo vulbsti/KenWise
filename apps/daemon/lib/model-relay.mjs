@@ -175,7 +175,12 @@ export class ModelRelay {
     const upstream = `${(baseUrl ?? model.baseUrl).replace(/\/$/, "")}${url.pathname.slice("/relay".length)}${url.search}`;
     const forward = Object.fromEntries(Object.entries(request.headers).filter(([name]) => !DROPPED.has(name)));
     if (apiKey) Object.assign(forward, model.api === "anthropic-messages" && account.method !== "oauth" ? { "x-api-key": apiKey } : { authorization: `Bearer ${apiKey}` });
-    Object.assign(forward, headers);
+    // pi-ai auth headers use null to drop a header (such as Authorization on a keyless own endpoint).
+    for (const [name, value] of Object.entries(headers)) {
+      const lower = name.toLowerCase();
+      for (const existing of Object.keys(forward)) if (existing.toLowerCase() === lower) delete forward[existing];
+      if (value !== null && value !== undefined) forward[name] = value;
+    }
     const started = Date.now();
     // Another provider may know the same model by another id ("openai/gpt-6-luna"): the one thing the relay rewrites.
     const answer = await this.fetch(upstream, { method: request.method, headers: forward, body: body && model.id !== grant.model.id ? renamed(body, model.id) : body });
