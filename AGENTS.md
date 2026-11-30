@@ -37,9 +37,10 @@ If a change needs to break one, stop and open an issue instead.
 | To change | Edit |
 | --- | --- |
 | HTTP API, inbox, startup | `apps/daemon/server.mjs` |
-| KenWise's prompt and tool loop | `apps/daemon/lib/ev-main-agent.mjs` |
+| KenWise's prompt and tool loop | `apps/daemon/lib/ev-main-agent.mjs`, `apps/daemon/skills/coordinator.md` |
+| Model skills (thinking lenses) | `apps/daemon/skills/`, `apps/worker/skills/extended-task/SKILL.md` |
 | What each tool does | `apps/daemon/lib/ev-tools.mjs` |
-| Briefs and what agents are told | `apps/daemon/lib/ev-work-prompts.mjs` |
+| Briefs and what agents are told | `apps/daemon/lib/ev-work-prompts.mjs`, `apps/daemon/skills/worker.md` |
 | Running, holding, restarting work | `assistant-supervisor.mjs`, `assistant-worker-service.mjs` |
 | OpenClaw and its container | `openclaw-worker-adapter.mjs`, `openclaw-transcript.mjs`, `docker/openclaw/Dockerfile` |
 | The reviewer | `ev-quality-gate.mjs` |
