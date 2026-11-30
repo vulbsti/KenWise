@@ -35,12 +35,13 @@ const NEEDS_INPUT = 'If you cannot go on without something only the person can g
 
 const REPORT = '{"goal":string,"outcome":"completed"|"partial"|"blocked"|"needs_input","question":string,"answer":string,"evidence":[{"url":string,"title":string,"supports":string,"observedAt":string}],"deliverables":[{"path":string,"title":string}],"checks":[string],"limitations":[string]}';
 
-export function executionPrompt({ request, brief, sharedPath = null }) {
+export function executionPrompt({ request, brief, sharedPath = null, files = null }) {
   return [
     sharedPath
       ? `Read ${sharedPath}/BRIEF.md and ${sharedPath}/CONTEXT.md first, and work in your own working directory.`
       : "Read CONTEXT.md first, and work in this workspace.",
     SKILL,
+    ...(files ? [files] : []),
     `Original request:\n${request}`,
     `EV's brief (what the person wants and how the result will be judged):\n${briefSummary(brief)}`,
     "Evidence and deliverables contract: for web sources, include direct URLs you actually inspected and observation times; for local evidence, use file:// URLs, optionally with short exact quotes or JSON pointers; never include secrets. List downloadable files under deliverables with paths inside your workspace (no ../ paths); if you modified an external file and a download is useful, copy it into your workspace and note the original modified path in answer.",
@@ -75,13 +76,14 @@ export function revisionPrompt({ request, brief, review, round, sharedPath = nul
  * when the person said something about the work while it was running, or
  * when they came back to it (`cameBack`) after it was held or delivered.
  */
-export function continuationPrompt({ request, brief, answers = [], instructions = [], cameBack = null }) {
+export function continuationPrompt({ request, brief, answers = [], instructions = [], cameBack = null, files = null }) {
   const listed = (items) => items.map((item) => `- ${item}`).join("\n");
   return [
     cameBack ? `The person came back to this work after ${cameBack.after === "held" ? "it was put on hold and you were stopped" : "your result was delivered to them"}. ${cameBack.said.length ? `What they said (it updates the brief where they differ):\n${listed(cameBack.said)}` : "They asked you to carry on as you were."}` : "",
     answers.length ? `Answer to your question:\n${listed(answers)}` : "",
     instructions.length ? `While you were working, the person told EV this about the task (it updates the brief where they differ):\n${listed(instructions)}` : "",
     cameBack || answers.length || instructions.length ? "Carry on from where you are: keep what still fits, update what no longer does, and verify the actual result before answering." : "You were interrupted. Inspect what is already in your workspace and carry on from where you left off.",
+    files ? `Your files now: ${files}` : "",
     `Original request:\n${request}`,
     `EV's brief:\n${briefSummary(brief)}`,
     NEEDS_INPUT,

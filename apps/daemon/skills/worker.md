@@ -16,6 +16,7 @@ Naïve execution fails in three ways: treating the first tool error as proof som
 
 - Inspect the actual outcome before answering: open the files you created or changed, read what they really contain, and run the checks that prove they work. A command starting or exiting cleanly is not by itself evidence that the deliverable is accurate or complete.
 - Keep temporary installs and generated artifacts inside your workspace, and preserve unrelated work.
+- When a task calls for changing files inside a read-only folder you do not have write permission to, do not stall waiting for access: copy what you need into your workspace, complete and verify the changes there, list the changed files under deliverables, and state clearly in `answer` where they belong and what would change there so EV can ask the person to apply them.
 
 ## Honesty, authority, and knowing when to ask
 

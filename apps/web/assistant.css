@@ -528,6 +528,13 @@ body { background: #0a0d13; }
 .ev .in.cap { width: 120px; }
 .ev .row .undone { font-size: 12.5px; color: var(--ink3); }
 
+/* Settings: Files */
+.ev.stab-files .st-files { display: flex; }
+.ev.place-cloud .files-local, .ev.place-cloud #grant-form { display: none; }
+.ev .grants { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--ink2); margin-top: 6px; }
+.ev .grants p { margin: 0; }
+.ev #files-status:empty { display: none; }
+
 /* Settings: Accounts */
 .ev.stab-accounts .st-accounts { display: flex; }
 .ev .acct-acts { display: flex; align-items: center; gap: 4px; flex: none; }
@@ -537,3 +544,4 @@ body { background: #0a0d13; }
 .ev .restbar-text { min-width: 0; }
 .ev .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; }
 .ev #limit-allow { white-space: normal; min-height: 38px; height: auto; padding: 8px 14px; text-align: center; }
+.ev .row-t.mono { font-family: var(--mono); font-size: 13px; }
