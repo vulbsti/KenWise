@@ -1,0 +1,111 @@
+// AUTO-GENERATED from packages/protocol/schema/protocol.schema.json (v1.0.0). DO NOT EDIT.
+import Foundation
+
+public enum AgentArchetype: String, Codable, Sendable, Equatable {
+    case openclawDisposable = "openclaw_disposable"
+    case openclawSpecialist = "openclaw_specialist"
+    case externalA2a = "external_a2a"
+    case externalWebhook = "external_webhook"
+}
+
+public enum AgentStatus: String, Codable, Sendable, Equatable {
+    case idle = "idle"
+    case running = "running"
+    case paused = "paused"
+    case retiring = "retiring"
+}
+
+public enum NodeMode: String, Codable, Sendable, Equatable {
+    case dedicated = "dedicated"
+    case personalSandbox = "personal_sandbox"
+}
+
+public enum RunStatus: String, Codable, Sendable, Equatable {
+    case queued = "queued"
+    case running = "running"
+    case pausedOffline = "paused_offline"
+    case reviewing = "reviewing"
+    case completed = "completed"
+    case held = "held"
+    case failed = "failed"
+}
+
+public enum ApprovalStatus: String, Codable, Sendable, Equatable {
+    case pending = "pending"
+    case approved = "approved"
+    case dismissed = "dismissed"
+    case expired = "expired"
+}
+
+public enum ApprovalTier: String, Codable, Sendable, Equatable {
+    case tier1Confirm = "tier1_confirm"
+    case tier2Standing = "tier2_standing"
+}
+
+public enum MessageRole: String, Codable, Sendable, Equatable {
+    case user = "user"
+    case kenwise = "kenwise"
+    case agent = "agent"
+    case system = "system"
+}
+
+public struct NodeStatus: Codable, Sendable, Equatable {
+    public let nodeId: String
+    public let name: String
+    public let mode: NodeMode
+    public let online: Bool
+    public let lastSeenAt: String
+}
+
+public struct AgentRecord: Codable, Sendable, Equatable {
+    public let agentId: String
+    public let name: String
+    public let archetype: AgentArchetype
+    public let status: AgentStatus
+    public let nodeId: String?
+    public let version: Int
+    public let pendingEvolution: Bool
+}
+
+public struct RunRecord: Codable, Sendable, Equatable {
+    public let runId: String
+    public let taskId: String
+    public let agentId: String
+    public let nodeId: String?
+    public let status: RunStatus
+    public let title: String?
+    public let startedAt: String
+    public let endedAt: String?
+}
+
+public struct ApprovalCard: Codable, Sendable, Equatable {
+    public let approvalId: String
+    public let runId: String?
+    public let agentId: String?
+    public let tier: ApprovalTier
+    public let status: ApprovalStatus
+    public let title: String
+    public let summary: String
+    public let previewDiff: String?
+    public let createdAt: String
+    public let resolvedAt: String?
+}
+
+public struct MessageRecord: Codable, Sendable, Equatable {
+    public let messageId: String
+    public let conversationId: String
+    public let role: MessageRole
+    public let text: String
+    public let createdAt: String
+}
+
+public struct EngineEventEnvelope: Codable, Sendable, Equatable {
+    public let seq: Int
+    public let type: String
+    public let at: String
+    public let message: MessageRecord?
+    public let run: RunRecord?
+    public let approval: ApprovalCard?
+    public let node: NodeStatus?
+    public let agent: AgentRecord?
+}

@@ -32,7 +32,7 @@ import { carriesToken, createDaemonToken, sessionCookie, tokenMatches } from "./
 import { containerCli, containerProblem, createFiles, grantsFor, placeFromEnv } from "./lib/place.mjs";
 
 const projectRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)));
-const webRoot = join(projectRoot, "apps", "web");
+const rendererRoot = join(projectRoot, "apps", "desktop", "renderer");
 await loadDotEnv(join(projectRoot, ".env"));
 const configuredHost = assertLoopbackHost(process.env.EV_HOST ?? "127.0.0.1");
 const dataRoot = resolve(process.env.EV_DATA_DIR ?? join(projectRoot, "data"));
@@ -852,7 +852,7 @@ async function serveStatic(response, url) {
   const pathname = url.pathname === "/" ? "assistant.html" : normalize(url.pathname.slice(1));
   if (pathname.startsWith("..")) throw Object.assign(new Error("Invalid path"), { statusCode: 400 });
   try {
-    const body = await readFile(join(webRoot, pathname));
+    const body = await readFile(join(rendererRoot, pathname));
     response.writeHead(200, { "Content-Type": contentTypes[extname(pathname)] ?? "application/octet-stream", "Cache-Control": "no-store" });
     response.end(body);
   } catch (error) {

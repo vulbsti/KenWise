@@ -3,7 +3,7 @@
 // own model layer (pi-ai underneath), once per API shape, so a failing check
 // is never the harness's own fault.
 import assert from "node:assert/strict";
-import { modelTurn, toolResult, userMessage } from "../../apps/daemon/lib/ev-model.mjs";
+import { modelTurn, toolResult, userMessage } from "../../apps/engine/lib/ev-model.mjs";
 import { TOOLS } from "./protocol.mjs";
 import { startStandIn } from "./stand-in.mjs";
 

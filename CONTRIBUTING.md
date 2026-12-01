@@ -15,7 +15,7 @@ cp .env.example .env     # then add your model key
 npm start                # or: bin/kenwise run
 ```
 
-There is no build step. The daemon is `apps/daemon/server.mjs`, the page is `apps/web/`, and the code agents run is in `apps/worker/`.
+The headless engine is `apps/engine/server.mjs`, the Electron desktop app & UI are in `apps/desktop/`, shared protocol schemas & codegen live in `packages/protocol/`, and worker skills live in `apps/worker/`.
 
 ## Checks
 

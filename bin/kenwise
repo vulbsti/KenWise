@@ -36,10 +36,14 @@ url() {
   echo "http://127.0.0.1:$PORT/${token:+?token=$token}"
 }
 
-open_url() {
-  if command -v open >/dev/null 2>&1 && [ "$(uname -s)" = Darwin ]; then open "$1"
-  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$1" >/dev/null 2>&1 &
-  else echo "Open this link: $1"; fi
+open_desktop() {
+  local electron="$KENWISE_HOME/apps/desktop/node_modules/.bin/electron"
+  if [ -x "$electron" ]; then
+    KENWISE_ENGINE_URL="$1" exec "$electron" "$KENWISE_HOME/apps/desktop"
+  fi
+  echo "KenWise desktop dependencies are not installed yet." >&2
+  echo "Run: npm --prefix \"$KENWISE_HOME/apps/desktop\" install" >&2
+  echo "Engine URL: $1"
 }
 
 start() {
@@ -47,7 +51,7 @@ start() {
   mkdir -p "$DATA"
   touch "$LOG_FILE"
   local from=$(( $(wc -l <"$LOG_FILE") + 1 ))
-  (cd "$KENWISE_HOME" || exit 1; nohup node apps/daemon/server.mjs >>"$LOG_FILE" 2>&1 & echo $! >"$PID_FILE")
+  (cd "$KENWISE_HOME" || exit 1; nohup node apps/engine/server.mjs >>"$LOG_FILE" 2>&1 & echo $! >"$PID_FILE")
   for _ in $(seq 1 50); do
     if tail -n "+$from" "$LOG_FILE" | grep -q "^EV: http"; then
       echo "KenWise is running: $(url)"
@@ -122,9 +126,9 @@ case ${1:-help} in
   stop) stop ;;
   restart) stop; start ;;
   status) if pid=$(running_pid); then echo "KenWise is running (pid $pid): $(url)"; else echo "KenWise is not running."; exit 1; fi ;;
-  open) running_pid >/dev/null || start; open_url "$(url)" ;;
+  desktop|open) running_pid >/dev/null || start; open_desktop "$(url)" ;;
   logs) exec tail -n 50 -f "$LOG_FILE" ;;
-  run) cd "$KENWISE_HOME" && exec node apps/daemon/server.mjs ;;
+  run) cd "$KENWISE_HOME" && exec node apps/engine/server.mjs ;;
   update) update ;;
   config) echo "$KENWISE_HOME/.env" ;;
   export) export_data "${2:-}" ;;
@@ -133,13 +137,13 @@ case ${1:-help} in
     cat <<EOF
 Usage: kenwise <command>
 
-  start     start the daemon in the background and print its link
-  open      start it if needed and open KenWise in your browser
-  stop      stop the daemon (work in progress is kept and picked up on the next start)
+  start     start the headless KenWise engine in the background
+  desktop   start the engine if needed and launch the Electron desktop app
+  stop      stop the engine (work in progress is kept and picked up on the next start)
   restart   stop, then start
-  status    say whether it is running
-  logs      follow the daemon's log
-  run       run the daemon in this terminal instead
+  status    say whether the engine is running
+  logs      follow the engine's log
+  run       run the headless engine in this terminal
   update    pull the latest KenWise, reinstall, rebuild the agent image, restart if it was running
   config    print the path of the settings file
   export    pack everything KenWise holds into a file, to move it to another machine

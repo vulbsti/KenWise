@@ -20,14 +20,18 @@ KenWise separates **understanding the user** from **executing work**:
 
 ## Current Status & Quick Start
 
-The current codebase runs the core local daemon (`apps/daemon`), containerized OpenClaw execution (`docker/openclaw`), multi-account model routing & relay (API keys, OAuth subscriptions, local/self-hosted endpoints), places & folder grants, memory/portrait/threads, and the initial UI (`apps/web`, preserved for the upcoming Electron shell transition).
+The codebase is organized around the headless **Engine** (`apps/engine`), **Electron Desktop App** (`apps/desktop`, preserving the initial UI under `apps/desktop/renderer`), **Zero-Drift Protocol** (`packages/protocol`, emitting TS/Swift/Kotlin models), and containerized **OpenClaw** execution (`docker/openclaw`).
 
 **Requirements:** Node.js 22.19+, Docker or Podman.
 
 ```bash
 npm install
-npm run openclaw:image   # builds the ev-openclaw container image
-npm start                # starts the local daemon
+npm run openclaw:image                # builds the ev-openclaw container image
+npm run engine                        # starts the headless KenWise Engine
+
+# Launch the Electron desktop app:
+npm --prefix apps/desktop install
+npm run desktop
 ```
 
 For environment variables, accounts, local endpoints, places, and file permissions, see [docs/configuration.md](docs/configuration.md).
@@ -37,8 +41,9 @@ For environment variables, accounts, local endpoints, places, and file permissio
 ## Development & Verification
 
 ```bash
-npm test          # minimal invariant tests (no live model calls)
-npm run verify    # end-to-end behaviour checks against scripted model
+npm run protocol:check   # verifies generated TS/Swift/Kotlin models match schema
+npm test                 # minimal invariant tests (no live model calls)
+npm run verify           # end-to-end behaviour checks against scripted model
 ```
 
 `npm run qa` and `npm run qa:arc` invoke live models and incur API cost—run only when explicitly needed.
