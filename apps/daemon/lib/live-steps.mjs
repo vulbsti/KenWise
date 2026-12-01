@@ -1,15 +1,3 @@
-/**
- * Turns what an agent writes into its own transcript into steps a person can
- * follow: one thing it did, with a fixed id, a kind, a short label and a life
- * (running, then done). Labels come from code, never from a model. Commands
- * are sorted into read, list, search or run, the way Codex's command parser
- * gives "a human readable gist" of a shell line; the page folds a run of
- * reads and searches into one line.
- *
- * Only finished steps are kept (see AssistantSupervisor.recordLive). The step
- * that is still running is only the "now" line.
- */
-
 const LABEL_MAX = 160;
 const clip = (text, max = LABEL_MAX) => {
   const value = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -21,7 +9,6 @@ const fileOf = (path) => {
   return parts.length > 2 ? parts.slice(-2).join("/") : value;
 };
 
-/** Shell words, with quotes removed. Lossy on purpose: it only needs the gist. */
 function words(line) {
   const found = [];
   const pattern = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
@@ -29,19 +16,16 @@ function words(line) {
   return found;
 }
 
-// After a pipe these only shape the output; the command before them is what happened.
 const FORMATTERS = new Set(["head", "tail", "wc", "sort", "uniq", "cut", "tr", "column", "less", "more", "cat", "nl", "grep", "rg", "awk", "jq", "xargs"]);
 const READERS = new Set(["cat", "bat", "less", "more", "head", "tail", "nl"]);
 const LISTERS = new Set(["ls", "tree", "find", "fd", "du"]);
 const SEARCHERS = new Set(["rg", "grep", "ag", "ack"]);
-// Flags whose next word is their value, not a path or a pattern.
 const VALUE_FLAGS = {
   reader: new Set(["-n", "-c", "--lines", "--bytes"]),
   lister: new Set(["-maxdepth", "-mindepth", "-type", "-name", "-iname", "-path", "-d", "--depth", "-L"]),
   searcher: new Set(["-m", "--max-count", "-A", "-B", "-C", "-g", "--glob", "-t", "--type", "-e"])
 };
 
-/** What one segment of a command line does, or null when it is anything but reading, listing or searching. */
 function actions(segment) {
   const [first, ...rest] = segment.split(/\s*\|\s*/);
   if (!rest.every((part) => FORMATTERS.has(words(part)[0]?.split("/").at(-1)))) return null;
@@ -65,10 +49,6 @@ function actions(segment) {
   return null;
 }
 
-/**
- * The gist of a shell command: [{ kind: read|list|search, target, query }],
- * or one { kind: "run" } when any part of it does something else.
- */
 export function parseCommand(command) {
   let line = String(command ?? "").trim();
   const wrapped = /^(?:\/\S*\/)?(?:ba|z)?sh\s+-l?c\s+(["'])([\s\S]*)\1$/.exec(line);
@@ -103,13 +83,11 @@ function commandLabel(parsed, running) {
   }).join(", ");
 }
 
-/** A tool call as the agent made it; OpenClaw may wrap tools found through tool_search in `tool_call`. */
 function unwrap(part) {
   const wrapped = part.name === "tool_call" ? /(?:^|:)([a-z_]+)$/.exec(String(part.arguments?.id ?? ""))?.[1] : null;
   return wrapped ? { name: wrapped, args: part.arguments?.args ?? {} } : { name: String(part.name ?? "tool"), args: part.arguments ?? {} };
 }
 
-/** Kind and label of one tool call, in the tense its state calls for. */
 export function describeCall({ name, args = {} }, running = false) {
   const path = args.path ?? args.file_path ?? args.file ?? args.filePath;
   switch (name) {
@@ -130,18 +108,12 @@ export function describeCall({ name, args = {} }, running = false) {
   }
 }
 
-/** The first sentence or line of what the agent said, as a label. */
 function saidLabel(text) {
   const first = String(text).trim().split(/\n/)[0];
   const sentence = /^(.{20,}?[.!?])(\s|$)/.exec(first)?.[1] ?? first;
   return clip(sentence);
 }
 
-/**
- * Reads one run's transcript events as they arrive. `add` returns the steps
- * that finished in these events, oldest first, and the step running now.
- * Step ids are stable: the tool call's own id, or the transcript position.
- */
 export class StepMaker {
   constructor({ runId = "run", now = () => new Date().toISOString() } = {}) {
     this.runId = runId;
@@ -168,7 +140,6 @@ export class StepMaker {
       const at = this.clock();
       if (message.role === "assistant") {
         if (message.model) this.model = message.provider ? `${message.provider}/${message.model}` : message.model;
-        // A new turn of the model means every tool call before it has returned.
         for (const step of [...this.open.values()]) done.push(this._close(step, at));
         const text = (message.content ?? []).filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n").trim();
         if (message.stopReason === "stop") { done.push({ id: this._id(), kind: "handed in", label: "Handed in its result", startedAt: at, endedAt: at }); continue; }
@@ -189,10 +160,8 @@ export class StepMaker {
     return { done, running: this.running() };
   }
 
-  /** Whether the step with this id has started and not finished. */
   isOpen(id) { return id != null && [...this.open.values()].some((step) => step.id === id); }
 
-  /** The step that started last and has not finished, labelled in the present tense. */
   running() {
     const step = [...this.open.values()].at(-1);
     if (!step) return null;

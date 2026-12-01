@@ -6,7 +6,29 @@ import { join } from "node:path";
 
 import { AssistantSupervisor } from "../lib/assistant-supervisor.mjs";
 import { openStore } from "../lib/store.mjs";
-import { AssistantWorkerService, createFixedCapabilityProfiles } from "../lib/assistant-worker-service.mjs";
+import { AssistantWorkerService } from "../lib/assistant-worker-service.mjs";
+
+const TEST_PROFILES = Object.freeze({
+  "simple-v1": {
+    capability: "simple-v1",
+    tools: [],
+    extensionPaths: [],
+    skillPaths: [],
+    requireContext: false,
+    requireArtifact: false,
+    budget: { maxTotalTokens: 8_000, maxCostUsd: 0.02, maxToolCalls: 0 },
+  },
+  "reviewed-v1": {
+    capability: "reviewed-v1",
+    tools: [],
+    extensionPaths: [],
+    skillPaths: [],
+    requireContext: true,
+    requireArtifact: true,
+    budget: { maxTotalTokens: 60_000, maxCostUsd: 0.03, maxToolCalls: 24 },
+    review: { maxRounds: 2 },
+  },
+});
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "ev-worker-service-"));
@@ -57,13 +79,13 @@ test("submits a fixed scoped task, owns its run, and completes only after artifa
       supervisor: f.supervisor,
       workerRoot: f.workerRoot,
       workspaceRoot: f.workspaceRoot,
-      profiles: createFixedCapabilityProfiles({ projectRoot: process.cwd() }),
+      profiles: TEST_PROFILES,
       adapterFactory: fakeAdapterFactory({ calls }),
       reviewer: async () => ({ verdict: "accept", summary: "Meets the brief" }),
     });
     const submitted = await service.submitTask({
       taskId: "task-1",
-      capability: "scoped-workspace-v1",
+      capability: "reviewed-v1",
       prompt: "make the output",
       workspace: "task-1",
       artifact: { sourcePath: "output.md", relativePath: "brief.md" },
@@ -86,9 +108,10 @@ test("stores a hold before stopping an active adapter, and the held work keeps i
       supervisor: f.supervisor,
       workerRoot: f.workerRoot,
       workspaceRoot: f.workspaceRoot,
+      profiles: TEST_PROFILES,
       adapterFactory: fakeAdapterFactory({ calls, delay: 10_000 }),
     });
-    await service.submitTask({ taskId: "hold-1", capability: "no-tools-v1", prompt: "hang" });
+    await service.submitTask({ taskId: "hold-1", capability: "simple-v1", prompt: "hang" });
     for (let attempt = 0; attempt < 100; attempt += 1) {
       if ((await f.supervisor.getTask("hold-1")).status === "running") break;
       await new Promise((resolve) => setTimeout(resolve, 2));
@@ -108,13 +131,14 @@ test("recovers persisted in-flight work on service startup exactly once", async 
   const f = await fixture();
   const calls = [];
   try {
-    await f.supervisor.createTask({ taskId: "recover-1", input: { capability: "no-tools-v1", prompt: "resume", workspace: "recover-1" } });
+    await f.supervisor.createTask({ taskId: "recover-1", input: { capability: "simple-v1", prompt: "resume", workspace: "recover-1" } });
     const lease = await f.supervisor.leaseTask({ taskId: "recover-1", workerId: "old-worker" });
     await f.supervisor.startTask({ taskId: "recover-1", runId: "old-run", fencingToken: lease.fencingToken });
     const service = new AssistantWorkerService({
       supervisor: f.supervisor,
       workerRoot: f.workerRoot,
       workspaceRoot: f.workspaceRoot,
+      profiles: TEST_PROFILES,
       adapterFactory: fakeAdapterFactory({ calls }),
     });
     await service.start();
@@ -134,9 +158,10 @@ test("graceful daemon shutdown fences the old run and resumes one queued replace
       supervisor: f.supervisor,
       workerRoot: f.workerRoot,
       workspaceRoot: f.workspaceRoot,
+      profiles: TEST_PROFILES,
       adapterFactory: fakeAdapterFactory({ calls: firstCalls, delay: 10_000 })
     });
-    await first.submitTask({ taskId: "restart-1", capability: "no-tools-v1", prompt: "resume after restart" });
+    await first.submitTask({ taskId: "restart-1", capability: "simple-v1", prompt: "resume after restart" });
     for (let attempt = 0; attempt < 100; attempt += 1) {
       if ((await f.supervisor.getTask("restart-1")).status === "running") break;
       await new Promise((resolve) => setTimeout(resolve, 2));
@@ -150,6 +175,7 @@ test("graceful daemon shutdown fences the old run and resumes one queued replace
       supervisor: f.supervisor,
       workerRoot: f.workerRoot,
       workspaceRoot: f.workspaceRoot,
+      profiles: TEST_PROFILES,
       adapterFactory: fakeAdapterFactory({ calls: secondCalls })
     });
     await second.start();
@@ -205,7 +231,7 @@ test("a deliverable EV's review never accepts is not delivered, and the feedback
       supervisor: f.supervisor,
       workerRoot: f.workerRoot,
       workspaceRoot: f.workspaceRoot,
-      profiles: createFixedCapabilityProfiles({ projectRoot: process.cwd() }),
+      profiles: TEST_PROFILES,
       reviewer: async () => ({ verdict: "revise", missing: ["The risks section is generic"], feedback: ["Name the two launch blockers from the source"], summary: "Too generic" }),
       adapterFactory: async ({ workspacePath }) => ({
         async start({ prompt }) {
@@ -216,7 +242,7 @@ test("a deliverable EV's review never accepts is not delivered, and the feedback
         async stop() {}
       })
     });
-    await service.submitTask({ taskId: "never-good", capability: "scoped-workspace-v1", prompt: "write the brief", context: "# Context", artifact: { sourcePath: "output.md" } });
+    await service.submitTask({ taskId: "never-good", capability: "reviewed-v1", prompt: "write the brief", context: "# Context", artifact: { sourcePath: "output.md" } });
     const waiting = await service.waitForTask("never-good");
     assert.equal(waiting.status, "waiting");
     assert.equal(waiting.history.at(-1).state.problem, "QUALITY_NOT_REACHED");

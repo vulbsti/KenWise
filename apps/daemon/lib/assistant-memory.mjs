@@ -1,11 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { codedError, parse } from "./store.mjs";
 
-// Memory holds facts, evidence, revisions and context receipts only. It has
-// no capability or tool-grant columns and cannot grant authority to a worker.
-// A revision's status: active (used), candidate (a hypothesis or single-
-// evidence lesson, shown to EV only as tentative), disputed (contradicted with
-// no sign of a change), retired (no longer true or useful; kept as history).
 export const MEMORY_KINDS = Object.freeze(["fact", "preference", "goal", "agreement", "state", "lesson"]);
 const STATUSES = ["active", "candidate", "disputed", "retired"];
 
@@ -97,7 +92,6 @@ const DAY = 86_400_000;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-/** The period (UTC) a moment falls in, with its first instant and its name in words. */
 export function period(at, kind) {
   const date = new Date(at);
   const day = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
@@ -113,7 +107,6 @@ export function period(at, kind) {
   return { startsAt: new Date(day).toISOString(), label: `${WEEKDAYS[new Date(day).getUTCDay()]} ${named(day)}` };
 }
 
-/** What a line rests on, counted: the plain fact of it, until the learner has put it in words. */
 function countedText(events, conversationId) {
   const messages = events.filter((event) => event.ref.startsWith("message:")).length;
   const work = events.length - messages;
@@ -124,11 +117,6 @@ function countedText(events, conversationId) {
 
 const VERDICTS = { thats_me: "That's me", not_quite: "Not quite", right: "Right call" };
 
-/**
- * A reaction in words, read through its links so a forget reaches it: what
- * the person reacted to (a portrait sentence, a call EV made, EV's
- * question) and what they tapped. Their typed words are kept apart (words).
- */
 export function reactionText(db, data) {
   const on = String(data?.on ?? "");
   if (on.startsWith("line:")) {
@@ -149,17 +137,11 @@ export function reactionText(db, data) {
   return "";
 }
 
-/** The readable text of a memory value: plain strings (manual guidance) or `{ text, ... }` (learned). */
 export function memoryText(value) {
   if (typeof value === "string") return value;
   return typeof value?.text === "string" ? value.text : "";
 }
 
-/**
- * What EV knows about the person, in the store. A claim's evidence is a
- * source; a learned claim's source is the event it was learned from (same
- * id), so erase can follow it to the event and the message behind it.
- */
 export class AssistantMemoryStore {
   static open({ store, clock = () => new Date() }) {
     return new AssistantMemoryStore({ store, clock });
@@ -320,39 +302,26 @@ export class AssistantMemoryStore {
       this.database.prepare("INSERT INTO memory_tombstones (tombstone_id, owner_id, target_type, target_id, action, scope, expires_at, erase_epoch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(id, ownerId, targetType, targetId, action, scope, normalizedExpiresAt, epoch, timestamp);
       if (action === "erase") this._redact(targetType === "source" ? [targetId] : this._evidenceSourceIds(targetId), targetType === "claim" ? targetId : null);
-      // Stopped is stopped now: a portrait sentence resting on it is written again without it.
       else if (targetType === "claim") this.store.dropFromPortrait(`memory:${targetId}`);
       this._nextMemoryRevision();
       return { tombstoneId: id, ownerId, targetType, targetId, action, scope, expiresAt: normalizedExpiresAt, eraseEpoch: epoch, createdAt: timestamp };
     });
   }
 
-  /**
-   * Erase removes the words, not just their use: the claim's every version,
-   * and, following the links, the events it was learned from and the
-   * messages those events recorded (so they cannot be read or re-learned).
-   */
   _redact(sourceIds, claimId = null, keepRevisionId = null) {
     if (claimId) {
       this.database.prepare("UPDATE memory_revisions SET value_json = 'null' WHERE claim_id = ? AND revision_id IS NOT ?").run(claimId, keepRevisionId);
       if (!keepRevisionId) this.database.prepare("DELETE FROM memory_situations WHERE claim_id = ?").run(claimId);
-      // A portrait sentence resting on it may say what was forgotten.
       this.store.dropFromPortrait(`memory:${claimId}`);
     }
     for (const sourceId of sourceIds) this.forgetEvent(sourceId);
     this.store.erased();
   }
 
-  /**
-   * Forgets the earlier versions of a claim and keeps the current one ("forget
-   * where I used to work"): their words, and the events behind the claim.
-   */
   eraseHistory({ ownerId, claimId }) {
     const claim = this._requireClaim(claimId);
     if (claim.owner_id !== ownerId) throw codedError("MEMORY_SCOPE_DENIED", "Memory belongs to another owner");
     this._transaction(() => {
-      // The message that changed the claim usually names the old value too, so
-      // every event behind the claim is erased; the current text stays.
       this._redact(this._evidenceSourceIds(claimId), claimId, claim.current_revision_id);
       this.store.bump("erase_epoch");
       this._nextMemoryRevision();
@@ -360,7 +329,6 @@ export class AssistantMemoryStore {
     return this._claimView(this._requireClaim(claimId));
   }
 
-  /** Removes one event's words and the message it recorded (a "forget ..." request often repeats them). */
   forgetEvent(eventId) {
     this._transaction(() => {
       this.store.eraseEvent(eventId);
@@ -382,11 +350,6 @@ export class AssistantMemoryStore {
     return row ? this._claimView(row) : null;
   }
 
-  /**
-   * Claims usable now. Candidates (and disputed claims) only when asked for;
-   * retired claims and expired passing state never. Newest change first, so
-   * a correction to an old claim counts as recent.
-   */
   recall({ ownerId, scope = "global", query = null, includeCandidates = false, excludedScopes = [] } = {}) {
     required(ownerId, "ownerId"); required(scope, "scope");
     const queryText = query === null ? null : String(query).toLowerCase();
@@ -403,7 +366,6 @@ export class AssistantMemoryStore {
     }).map((claim) => this._claimView(claim));
   }
 
-  /** Ends a claim without replacing it ("I left that job", a lesson a later success disproved). History is kept. */
   retire({ claimId, expectedRevision, sourceIds = [], authorType = "user", reason = null }) {
     const current = this._revision(this._requireClaim(claimId).current_revision_id);
     const value = parse(current.value_json);
@@ -411,7 +373,6 @@ export class AssistantMemoryStore {
     return this.correct({ claimId, expectedRevision, value: withReason, confidence: current.confidence, sourceIds, authorType, status: "retired", validUntil: this._now() });
   }
 
-  /** Adds an event to what the current revision rests on; the same event twice is still one. */
   addEvidence({ claimId, sourceId }) {
     const claim = this._requireClaim(claimId);
     this._transaction(() => {
@@ -421,11 +382,6 @@ export class AssistantMemoryStore {
     });
   }
 
-  /**
-   * Records what was going on when a piece of evidence was seen ("replied in
-   * one word to a status update while travelling"). One line per claim and
-   * event; a later one for the same pair replaces it.
-   */
   noteSituation({ claimId, sourceId, situation }) {
     const words = typeof situation === "string" ? situation.replace(/\s+/g, " ").trim().slice(0, 300) : "";
     if (!words) return;
@@ -433,20 +389,17 @@ export class AssistantMemoryStore {
     this.database.prepare("INSERT INTO memory_situations (claim_id, source_id, situation) VALUES (?, ?, ?) ON CONFLICT(claim_id, source_id) DO UPDATE SET situation = excluded.situation").run(claimId, sourceId, words);
   }
 
-  /** Deletes what a claim's situations say, keeping the claim and its evidence ("forget that I was in Goa" reaches "while travelling in Goa"). */
   eraseSituations({ ownerId, claimId }) {
     const claim = this._requireClaim(claimId);
     if (claim.owner_id !== ownerId) throw codedError("MEMORY_SCOPE_DENIED", "Memory belongs to another owner");
     this._transaction(() => {
       this.database.prepare("DELETE FROM memory_situations WHERE claim_id = ?").run(claimId);
-      // A portrait sentence resting on it may quote a situation in its why.
       this.store.dropFromPortrait(`memory:${claimId}`);
       this.store.erased();
       this._nextMemoryRevision();
     });
   }
 
-  /** Distinct sources behind any revision of a claim. */
   _evidenceSourceIds(claimId) {
     return this.database.prepare("SELECT DISTINCT rs.source_id FROM memory_revision_sources rs JOIN memory_revisions r ON r.revision_id = rs.revision_id WHERE r.claim_id = ?")
       .all(claimId).map((row) => row.source_id);
@@ -462,14 +415,6 @@ export class AssistantMemoryStore {
       .map((row) => ({ fromClaimId: row.from_claim_id, toClaimId: row.to_claim_id, type: row.link_type }));
   }
 
-  // -------------------------------------------------------------- learning
-
-  /**
-   * The events the learner reads: each conversation turn (the person's words
-   * come from the message the event links to, so there is one copy of them)
-   * and each settled piece of work. Each event becomes a source claims can
-   * cite, under the event's own id.
-   */
   _learnable(where, args) {
     return this.database.prepare(`
       SELECT e.event_id, e.type, e.at, e.conversation_id, e.data_json, u.content AS said, r.content AS reply
@@ -488,7 +433,6 @@ export class AssistantMemoryStore {
     });
   }
 
-  /** Records a settled piece of work for the learner, once per settled revision. */
   recordEpisode({ workId, revision, conversationId = null, content }) {
     this._transaction(() => {
       const seen = this.database.prepare("SELECT 1 FROM events WHERE type = 'episode' AND work_id = ? AND json_extract(data_json, '$.revision') = ?").get(workId, revision);
@@ -496,7 +440,6 @@ export class AssistantMemoryStore {
     });
   }
 
-  /** Events not yet analysed, oldest first, skipping ones that failed too often. */
   pendingEvents({ ownerId, limit = 20, maxAttempts = 3 }) {
     const events = this._learnable("l.analysed_at IS NULL AND COALESCE(l.attempts, 0) < ? ORDER BY e.seq LIMIT ?", [maxAttempts, limit]);
     const source = this.database.prepare("INSERT OR IGNORE INTO memory_sources (source_id, owner_id, scope, source_type, source_ref, metadata_json, created_at) VALUES (?, ?, 'global', ?, ?, ?, ?)");
@@ -504,7 +447,6 @@ export class AssistantMemoryStore {
     return events;
   }
 
-  /** Already analysed events of a conversation up to `before`, newest last, as context for the next analysis. */
   priorEvents({ conversationId, before, limit = 4 }) {
     return this._learnable("l.analysed_at IS NOT NULL AND e.conversation_id IS ? AND e.at <= ? ORDER BY e.seq DESC LIMIT ?", [conversationId, before, limit]).reverse();
   }
@@ -516,11 +458,6 @@ export class AssistantMemoryStore {
     `).run(eventId, error ? null : this._now(), error ? String(error).slice(0, 500) : null);
   }
 
-  /**
-   * What a claim rests on, oldest first: each event behind any of its
-   * versions, with the person's own words (or the work, for an episode) read
-   * through the link, so erasing the event erases them here too.
-   */
   evidence(claimId) {
     return this.database.prepare(`
       SELECT DISTINCT s.source_id, s.source_type, s.created_at, e.type, e.at, e.message_id, e.work_id, e.data_json, u.content AS said, ms.situation
@@ -541,22 +478,12 @@ export class AssistantMemoryStore {
     });
   }
 
-  // --------------------------------------------------------------- history
-
-  /** The line for one conversation's day, if it has one yet. */
   historyLine({ conversationId, at }) {
     const { startsAt } = period(at, "day");
     const row = this.database.prepare("SELECT * FROM history_lines WHERE period = 'day' AND starts_at = ? AND conversation_id IS ?").get(startsAt, conversationId);
     return row ? this._line(row) : null;
   }
 
-  /**
-   * Adds a learner pass to its conversation's line for that day: links the
-   * events (never erased ones) and takes the learner's words, unless the line
-   * changed since the learner read it or the pass erased something it read
-   * (its words may then name what was forgotten); the line is then marked to
-   * be written again from what it rests on.
-   */
   writeHistory({ conversationId, at, eventIds, summary = null, expectedRevision = null }) {
     return this._transaction(() => {
       const { startsAt, label } = period(at, "day");
@@ -578,7 +505,6 @@ export class AssistantMemoryStore {
     });
   }
 
-  /** The whole history, oldest first, each line with the events it rests on. */
   timeline() {
     return this.database.prepare("SELECT * FROM history_lines ORDER BY starts_at, period DESC, conversation_id").all().map((row) => this._line(row));
   }
@@ -588,17 +514,10 @@ export class AssistantMemoryStore {
     return row ? this._line(row) : null;
   }
 
-  /** The events a line rests on, as the learner reads events. */
   historyEvents(lineId) {
     return this._learnable("e.event_id IN (SELECT event_id FROM history_events WHERE line_id = ?) ORDER BY e.seq", [lineId]);
   }
 
-  /**
-   * Lines due to fold as they age, by date alone: a day's conversations into
-   * one line for the day, days older than a week into their week, weeks older
-   * than two months into their month. Each group is { period, startsAt,
-   * label, lines }; a group of one only needs relabelling.
-   */
   historyFolds(now = this._now()) {
     const today = period(now, "day").startsAt;
     const ago = (days) => new Date(Date.parse(today) - days * DAY).toISOString();
@@ -614,11 +533,6 @@ export class AssistantMemoryStore {
     return [...groups.values()].filter((group) => group.lines.length > 1 || group.lines[0].period !== group.period || group.lines[0].conversationId !== null);
   }
 
-  /**
-   * Replaces a group of lines with one line resting on all their events, in
-   * the learner's words. Refused (returns null) if any line changed since the
-   * learner read it, so an erase meanwhile always wins.
-   */
   foldHistory({ period: target, startsAt, label, lines, summary = null }) {
     return this._transaction(() => {
       for (const line of lines) {
@@ -636,11 +550,6 @@ export class AssistantMemoryStore {
     });
   }
 
-  /**
-   * Erases a history line's words. A line that still rests on events is
-   * written again from them (so anything they say comes back unless they are
-   * erased too); a line that rests on nothing goes.
-   */
   forgetHistoryLine(lineId) {
     this._transaction(() => {
       if (this.database.prepare("SELECT 1 FROM history_events WHERE line_id = ?").get(lineId)) this.database.prepare("UPDATE history_lines SET summary = NULL, rewrite = 1, revision = revision + 1, updated_at = ? WHERE line_id = ?").run(this._now(), lineId);
@@ -649,12 +558,10 @@ export class AssistantMemoryStore {
     });
   }
 
-  /** Lines that lost their words to an erase and wait to be written again. */
   historyToRewrite() {
     return this.database.prepare("SELECT * FROM history_lines WHERE rewrite = 1").all().map((row) => this._line(row));
   }
 
-  /** Sets a line's words after an erase; refused if it changed again meanwhile. Clears the mark either way. */
   rewriteHistory({ lineId, expectedRevision, summary = null }) {
     const words = typeof summary === "string" ? summary.replace(/\s+/g, " ").trim().slice(0, 800) : "";
     this.database.prepare(`UPDATE history_lines SET ${words ? "summary = ?, " : ""}rewrite = 0, revision = revision + 1, updated_at = ? WHERE line_id = ? AND revision = ?`)

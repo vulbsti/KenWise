@@ -4,20 +4,6 @@ import { randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { ensurePrivateDirectorySync, ensurePrivateFileSync } from "./file-permissions.mjs";
 
-/**
- * Layout for one goal:
- *
- *   <workspaceRoot>/<goalId>/
- *     shared/            written only by EV, read by the agent
- *       BRIEF.md         EV's brief for the work, and later changes from the person
- *       CONTEXT.md       what the agent needs to know about the person
- *       REVIEW.md        EV's review rounds and verdicts
- *     tasks/<taskId>/    the agent's own working directory
- *
- * Agents write only inside their own task directory. Shared files change
- * through this module, which serializes writers per goal and replaces files
- * atomically so an agent never reads a half-written brief.
- */
 export const SHARED_DIR = "shared";
 export const TASKS_DIR = "tasks";
 
@@ -32,7 +18,6 @@ export function sharedLayout(goalId, taskId = goalId) {
 
 const locks = new Map();
 
-/** Runs `callback` with exclusive access to one goal's shared directory. */
 export async function withSharedLock(sharedPath, callback) {
   const key = resolve(sharedPath);
   const previous = locks.get(key) ?? Promise.resolve();
@@ -72,7 +57,6 @@ async function atomicWrite(directory, name, contents) {
   return destination;
 }
 
-/** Writes several shared files as one locked update. */
 export async function writeSharedFiles(sharedPath, files) {
   ensurePrivateDirectorySync(sharedPath);
   return withSharedLock(sharedPath, async () => {

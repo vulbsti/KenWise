@@ -1,13 +1,3 @@
-/**
- * Signing in with an OpenCode account (the OpenCode Console), so OpenCode Zen
- * and Go are reached with the person's own account instead of a pasted key.
- * pi-ai has no sign-in for OpenCode, so this is the device flow opencode
- * itself uses (packages/core/src/plugin/provider/opencode.ts in
- * github.com/anomalyco/opencode): ask the Console for a device code, show its
- * link, poll until the person approves, then keep the access and refresh
- * tokens. Requests carry the access token, plus the workspace (org) the
- * sign-in chose.
- */
 const SERVER = "https://opencode.ai/console";
 const CLIENT_ID = "opencode-cli";
 
@@ -37,7 +27,6 @@ async function credentialFrom(token, server, signal) {
   return { type: "oauth", access: token.access_token, refresh: token.refresh_token, expires: Date.now() + token.expires_in * 1_000, server, email: user.email, orgId: org?.id ?? null, orgName: org?.name ?? null };
 }
 
-/** A pi-ai OAuthAuth for the OpenCode providers. */
 export const opencodeConsoleOAuth = {
   name: "OpenCode account",
   isSubscription: true,

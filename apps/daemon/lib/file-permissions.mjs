@@ -31,7 +31,6 @@ export function ensurePrivateFileSync(path) {
   return path;
 }
 
-/** Correct and verify all existing descendants of a private data tree. */
 export function securePrivateTreeSync(root) {
   ensurePrivateDirectorySync(root);
   for (const entry of readdirSync(root, { withFileTypes: true })) {

@@ -1,10 +1,5 @@
 import { isIP } from "node:net";
 
-// The daemon only listens on loopback, so only the person's own browser tab or local tools may reach it.
-// A Host allowlist blocks DNS rebinding; an Origin check blocks cross-site requests from any open web page.
-// Over a local proxy such as `tailscale serve --bg 4317`, cloud mode accepts same-origin HTTPS requests
-// from *.ts.net (matching Host / X-Forwarded-Host), and EV_ALLOWED_ORIGINS allows explicit origins.
-
 const TAILSCALE_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$/i;
 
 function isLoopbackName(hostname) {
@@ -71,7 +66,6 @@ export function localRequestRejection({ host, origin, forwardedHost, forwardedPr
   const parsedOrigin = normalizeOrigin(origin);
   if (!parsedOrigin) return "Origin is not this local EV daemon";
 
-  // Direct loopback browser tab.
   if (parsedOrigin.protocol === "http:" && isLoopbackName(parsedOrigin.hostname) && parsedOrigin.port === port && isLocalHost) {
     return null;
   }
@@ -80,14 +74,12 @@ export function localRequestRejection({ host, origin, forwardedHost, forwardedPr
   const parsedForwardedHost = hasForwardedHost ? splitHost(String(forwardedHost).trim()) : null;
   const protoOk = forwardedProto === undefined || String(forwardedProto).trim().toLowerCase() === parsedOrigin.protocol.slice(0, -1);
 
-  // Explicitly configured origins (EV_ALLOWED_ORIGINS): must still be same-origin with Host / X-Forwarded-Host when given.
   if (allowed.some((entry) => entry.origin === parsedOrigin.origin)) {
     if (!isLocalHost && !hostMatchesOrigin(parsedHost, parsedOrigin)) return "Origin is not this local EV daemon";
     if (hasForwardedHost && !hostMatchesOrigin(parsedForwardedHost, parsedOrigin)) return "Origin is not this local EV daemon";
     return null;
   }
 
-  // Cloud mode behind `tailscale serve --bg <port>`: same-origin HTTPS *.ts.net only.
   if (place === "cloud" && parsedOrigin.protocol === "https:" && isTailscaleName(parsedOrigin.hostname) && protoOk) {
     if (isLocalHost) {
       if (hasForwardedHost && hostMatchesOrigin(parsedForwardedHost, parsedOrigin)) return null;
