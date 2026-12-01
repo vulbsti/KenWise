@@ -3,17 +3,12 @@ import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { redactEvidence } from "./redact.mjs";
 
-/**
- * Usage accounting shared by the worker adapters.
- *
- * Agent runtimes report usage per model call, so a run's spend is the sum over
- * every assistant message, not the last one. Cache reads are tracked but not
- * counted toward the token budget: they re-read context that was already paid
- * for and would otherwise make long tool-using runs look many times larger
- * than the work they did. Cost is always the provider-reported total.
- */
 export function emptyUsage() {
   return { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, budgetTokens: 0, costUsd: 0, toolCalls: 0 };
+}
+
+export function publicUsage(usage) {
+  return { ...usage, totalTokens: usage.budgetTokens, cost: { total: usage.costUsd } };
 }
 
 function number(value) {
@@ -27,7 +22,6 @@ export function addCallUsage(total, usage) {
   const output = number(usage.output);
   const cacheRead = number(usage.cacheRead);
   const cacheWrite = number(usage.cacheWrite);
-  // Some runtimes only report totalTokens. Without a breakdown, count all of it.
   const counted = input || output || cacheWrite ? input + output + cacheWrite : number(usage.totalTokens);
   total.calls += 1;
   total.input += input;
@@ -41,13 +35,11 @@ export function addCallUsage(total, usage) {
 
 export function mergeUsage(target, extra) {
   if (!extra) return target;
-  // Adapters report summed usage; anything else is treated as one call.
   if (extra.budgetTokens === undefined) return addCallUsage(target, extra);
   for (const key of Object.keys(emptyUsage())) target[key] += number(extra[key]);
   return target;
 }
 
-/** Returns the exceeded dimension, or null while the run is within budget. */
 export function exceededBudget(usage, budget) {
   if (!budget) return null;
   if (budget.maxTotalTokens > 0 && usage.budgetTokens > budget.maxTotalTokens) return "tokens";
@@ -56,7 +48,6 @@ export function exceededBudget(usage, budget) {
   return null;
 }
 
-/** Keeps the last `maxBytes` of a stream in memory. */
 export class TailBuffer {
   constructor(maxBytes = 16 * 1024) {
     this.maxBytes = maxBytes;
@@ -79,11 +70,6 @@ export class TailBuffer {
   }
 }
 
-/**
- * Worker stderr can carry credentials or provider internals, so it never goes
- * into task state, the UI, or a model prompt. A redacted tail is kept in a
- * private file beside the task's session so a failure can still be diagnosed.
- */
 export async function writeDiagnosticsLog(sessionDir, runId, tail) {
   if (!sessionDir || !tail?.totalBytes) return null;
   const path = join(sessionDir, `diagnostics-${String(runId).replace(/[^A-Za-z0-9._-]/g, "_")}.log`);

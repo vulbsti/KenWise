@@ -5,16 +5,9 @@ import { basename, resolve, sep } from "node:path";
 import { ensurePrivateDirectorySync, securePrivateTreeSync } from "./file-permissions.mjs";
 import { codedError, parse } from "./store.mjs";
 
-// A run is live while the agent works and while EV reviews its result.
-// Work has no final state: held and completed work keep their session and
-// files, and anything said to them carries them on (see instruct).
 const ACTIVE_RUN_STATES = Object.freeze(["running", "verifying"]);
 const RESTING = Object.freeze(["held", "completed"]);
-// What an agent does as it works (see live-steps.mjs): its finished steps and
-// the "now" line. They have their own log and never resend the whole work.
 const LIVE = Object.freeze(["step", "now"]);
-// Events that move work from one state to another; a "now" line written
-// before the latest of them no longer describes the work.
 const STATE_CHANGES = Object.freeze(["created", "leased", "started", "verifying", "revision_requested", "input_needed", "held", "completed", "recovered", "interrupted", "instruction", "carried_on"]);
 
 async function verifyReceipt(artifactRoot, receipt) {
@@ -47,11 +40,6 @@ function receiptOf(row) {
   return { artifactId: row.file_id, ...(row.title ? { title: row.title } : {}), relativePath: row.path, sha256: row.sha256, bytes: row.bytes };
 }
 
-/**
- * The state of each piece of work, in the store: one row per work, every
- * change written with its event, each delivered result in its own row and its
- * files on disk under `artifactRoot`.
- */
 export class AssistantSupervisor {
   static async open({ store, artifactRoot }) {
     ensurePrivateDirectorySync(artifactRoot);
@@ -67,7 +55,6 @@ export class AssistantSupervisor {
 
   close() {}
 
-  /** Writes the change and its event together, and moves the snapshot revision on. */
   _change(taskId, type, data, set = {}) {
     const { at } = this.store.event({ type, workId: taskId, data });
     const revision = this.store.bump("work");
@@ -116,7 +103,6 @@ export class AssistantSupervisor {
     if (!ACTIVE_RUN_STATES.includes(row.status) || row.run_id !== runId) throw codedError("INVALID_TASK_TRANSITION", `Only the current run can ${what}`);
   }
 
-  /** New queued work. Call it alone, or inside the transaction that records what started it. */
   insertTask({ taskId, input }) {
     if (typeof taskId !== "string" || !taskId) throw codedError("INVALID_TASK_ID", "taskId is required");
     const encoded = JSON.stringify(input ?? null);
@@ -164,7 +150,6 @@ export class AssistantSupervisor {
     return this._task(taskId);
   }
 
-  /** The accepted result goes in its own row, however large; its files are verified on disk first. */
   async completeTask({ taskId, runId, fencingToken, result = null, artifacts = [] }) {
     if (!Array.isArray(artifacts)) throw codedError("INVALID_ARTIFACTS", "artifacts must be an array");
     const current = this._requireRow(taskId);
@@ -194,13 +179,6 @@ export class AssistantSupervisor {
     return this._task(taskId);
   }
 
-  /**
-   * What the current run did since it last reported: finished steps, oldest
-   * first, and the "now" line ({ text, step, model }). Only the current run
-   * can write, so work on hold or taken over by a newer run gets nothing
-   * more from an agent it no longer owns. Neither moves the work's revision,
-   * so a busy agent never makes the whole piece of work go out again.
-   */
   recordLive({ taskId, runId, fencingToken, steps = [], now = null }) {
     if (!steps.length && !now) return;
     this.store.tx(() => {
@@ -210,7 +188,6 @@ export class AssistantSupervisor {
     });
   }
 
-  /** Finished steps of a piece of work before position `before`, oldest first, and whether there are earlier ones. */
   steps(taskId, { before = Number.MAX_SAFE_INTEGER, limit = 60 } = {}) {
     this._requireRow(taskId);
     const rows = this.db.prepare("SELECT seq, at, data_json FROM events WHERE work_id = ? AND type = 'step' AND seq < ? ORDER BY seq DESC LIMIT ?").all(taskId, before, limit + 1);
@@ -218,12 +195,6 @@ export class AssistantSupervisor {
     return { steps: rows.slice(0, limit).reverse().map((row) => ({ taskId, seq: row.seq, ...parse(row.data_json, {}) })), earlier };
   }
 
-  /**
-   * The whole status record of a piece of work, always sent complete: its
-   * state and since when, the review round, the "now" line and the step it
-   * names, and the model it runs on. A "now" line from before the latest
-   * change of state is left out: it describes a run that has ended.
-   */
   live(taskId) {
     const row = this._requireRow(taskId);
     const changed = this.db.prepare(`SELECT seq, at FROM events WHERE work_id = ? AND type IN (${STATE_CHANGES.map(() => "?").join(", ")}) ORDER BY seq DESC LIMIT 1`).get(taskId, ...STATE_CHANGES);
@@ -231,17 +202,11 @@ export class AssistantSupervisor {
     const fresh = now && (!changed || now.seq > changed.seq) ? parse(now.data_json, {}) : null;
     const round = this.db.prepare("SELECT MAX(CAST(json_extract(data_json, '$.round') AS INTEGER)) AS round FROM events WHERE work_id = ? AND type IN ('verifying', 'revision_requested')").get(taskId).round ?? 1;
     const model = this.db.prepare("SELECT json_extract(data_json, '$.model') AS model FROM events WHERE work_id = ? AND type = 'now' AND json_extract(data_json, '$.model') IS NOT NULL ORDER BY seq DESC LIMIT 1").get(taskId)?.model ?? null;
-    // What the person said that its agent has not been given yet, by the message it came from.
     const through = this.db.prepare("SELECT CAST(json_extract(data_json, '$.through') AS INTEGER) AS through FROM events WHERE work_id = ? AND type = 'instructions_applied' ORDER BY seq DESC LIMIT 1").get(taskId)?.through ?? 0;
     const queued = this.db.prepare("SELECT json_extract(data_json, '$.source') AS source FROM events WHERE work_id = ? AND type = 'instruction' AND seq > ? ORDER BY seq").all(taskId, through).map((event) => event.source).filter(Boolean);
     return { taskId, state: row.status, since: changed?.at ?? row.created_at, round, now: fresh?.text ?? null, nowAt: fresh ? now.at : null, step: fresh?.step ?? null, model, queued };
   }
 
-  /**
-   * running -> verifying: the agent says it is done and EV is reviewing the
-   * result against the brief. verifying -> running: the review asked for
-   * another round and the same run goes back to work.
-   */
   async beginVerification({ taskId, runId, fencingToken, round = 1 }) {
     return this._moveRun({ taskId, runId, fencingToken, from: "running", to: "verifying", event: "verifying", data: { round } });
   }
@@ -262,12 +227,6 @@ export class AssistantSupervisor {
     return this._task(taskId);
   }
 
-  /**
-   * running/verifying -> waiting: the agent needs something only the person
-   * can give, or a problem the work could not get past on its own is put to
-   * them as a question. The lease is released, so a waiting task holds no
-   * worker slot and survives restarts as is.
-   */
   async waitForInput({ taskId, runId, fencingToken, question, state = {} }) {
     this.store.tx(() => {
       this._assertRun(this._requireRow(taskId), fencingToken, runId, "wait for input");
@@ -276,12 +235,6 @@ export class AssistantSupervisor {
     return this._task(taskId);
   }
 
-  /**
-   * Records something the person said about a piece of work, in any state. A
-   * running task picks it up at its next step; waiting, held and delivered
-   * work goes back to the queue and carries on in the same session. Returns
-   * the work's state after it. Can run inside a caller's transaction.
-   */
   instruct({ taskId, text, source = null }) {
     return this.store.tx(() => {
       const row = this._requireRow(taskId);
@@ -296,12 +249,6 @@ export class AssistantSupervisor {
     return this._task(taskId);
   }
 
-  /**
-   * Puts work on hold: its run's lease is revoked, so nothing the agent hands
-   * in later can land, while its session, workspace and files stay. Returns
-   * false when it was already resting (held or delivered). Can run inside a
-   * caller's transaction.
-   */
   hold(taskId, data) {
     return this.store.tx(() => {
       const row = this._requireRow(taskId);
@@ -311,11 +258,6 @@ export class AssistantSupervisor {
     });
   }
 
-  /**
-   * held -> queued: the person asked work on hold to carry on, with nothing
-   * new to say. The same agent picks it up in its own session. Returns false
-   * when the work was not on hold.
-   */
   carryOn(taskId, data = {}) {
     return this.store.tx(() => {
       const row = this._requireRow(taskId);
@@ -325,7 +267,6 @@ export class AssistantSupervisor {
     });
   }
 
-  /** A hold or a carry on the page sent, replay-safe by its command id. */
   async commandTask({ taskId, commandId, type, expectedRevision = null, reason = null }) {
     if (typeof commandId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(commandId)) throw codedError("INVALID_COMMAND_ID", "A safe commandId is required");
     if (type !== "hold" && type !== "carry_on") throw codedError("UNSUPPORTED_TASK_COMMAND", `Unsupported task command: ${type}`);
@@ -349,17 +290,12 @@ export class AssistantSupervisor {
 
   async readArtifact(artifactId) {
     if (typeof artifactId !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(artifactId)) throw codedError("INVALID_ARTIFACT_ID", "A safe artifact id is required");
-    // Only accepted results have files, and they stay readable when the work is reopened.
     const row = this.db.prepare("SELECT * FROM files WHERE file_id = ?").get(artifactId);
     if (!row) throw codedError("ARTIFACT_NOT_FOUND", `Unknown artifact: ${artifactId}`);
     const receipt = receiptOf(row);
     const contents = await verifyReceipt(this.artifactRoot, receipt);
     return { taskId: row.work_id, receipt, filename: basename(receipt.relativePath), contents };
   }
-
-  // ------------------------------------------------------------------ runs
-  // One row per execution of an agent. These are plain facts for the
-  // watchdog and for clean-up after a crash, not states of the work.
 
   openRun({ runId, taskId, pid = null, container = null }) {
     const at = this.store.now();
@@ -374,7 +310,6 @@ export class AssistantSupervisor {
     this.db.prepare("UPDATE runs SET ended_at = ?, ended = ? WHERE run_id = ? AND ended_at IS NULL").run(this.store.now(), String(how).slice(0, 200), runId);
   }
 
-  /** Runs with no end recorded: after a crash, what EV left behind. */
   liveRuns() {
     return this.db.prepare("SELECT run_id AS runId, work_id AS taskId, pid, container FROM runs WHERE ended_at IS NULL ORDER BY started_at").all();
   }
@@ -383,7 +318,6 @@ export class AssistantSupervisor {
     return this.db.prepare("SELECT run_id AS runId, started_at AS startedAt, progress_at AS progressAt, ended_at AS endedAt, ended FROM runs WHERE work_id = ? ORDER BY started_at, rowid").all(taskId);
   }
 
-  /** After a restart, every run that was live goes back to the queue. */
   async recover() {
     const recoveredTaskIds = this.store.tx(() => this.db.prepare("SELECT * FROM work WHERE status IN ('leased', 'running', 'verifying') ORDER BY created_at, work_id").all().map((row) => {
       this._change(row.work_id, "recovered", { previousRunId: row.run_id ?? null }, { status: "queued", lease_id: null, fencing_token: null, worker_id: null });
@@ -407,7 +341,6 @@ export class AssistantSupervisor {
     return this._task(taskId);
   }
 
-  /** All work, oldest first. */
   async listTasks() {
     return this.db.prepare("SELECT * FROM work ORDER BY created_at, work_id").all().map((row) => this._taskFromRow(row));
   }

@@ -11,33 +11,19 @@ import { OpenClawWorkerAdapter, stopLeftoverRun } from "./openclaw-worker-adapte
 import { readTranscript } from "./openclaw-transcript.mjs";
 import { validateOpenClawTaskReport } from "./openclaw-task-report.mjs";
 import { continuationPrompt, executionPrompt, revisionPrompt, steeredPrompt, workBrief, wrapUpPrompt } from "./ev-work-prompts.mjs";
-import { PiWorkerAdapter } from "./pi-worker-adapter.mjs";
 import { ScopedWorkspace } from "./scoped-workspace.mjs";
 import { renderBrief, renderReviews, sharedLayout, writeSharedFiles } from "./shared-workspace.mjs";
 import { emptyUsage, exceededBudget, mergeUsage } from "./worker-usage.mjs";
 import { StepMaker } from "./live-steps.mjs";
 
-// A loop that has gone this many rounds without an accept is treated as stuck.
 const ROUNDS_BEFORE_ASKING = 8;
-// An agent that crashes or goes silent is restarted in its own session this
-// many times in a row; after that the person is asked, and nothing is lost.
 const RESTARTS_BEFORE_ASKING = 3;
-// Worker failures that say nothing about the work itself. Workspace-only
-// profiles have no external side effects, so one fresh attempt is safe.
 const TRANSIENT_WORKER_CODES = new Set(["PI_PROCESS_EXIT", "PI_PROCESS_START", "PI_EMPTY_RESULT", "PI_STALLED"]);
-// Admission order: finish work already under way before starting new work,
-// and let what the user is waiting on go ahead of background preparation.
 const PRIORITY = Object.freeze({ continuing: 0, interactive: 1, background: 2 });
-// The "now" line follows the agent's newest step, at most this often so a
-// burst of steps is one write; a change of phase goes out at once.
 const NOW_EVERY_MS = 2_000;
-// Steering waits this long for the agent's running step to finish before it
-// cuts the step short (and tells the agent it may be half done).
 const STEER_WAIT_MS = Number(process.env.EV_STEER_WAIT_MS ?? 120_000);
-// Files EV writes into a work folder, and files that may hold secrets: never shown as a draft.
 const NOT_DRAFTS = /(?:^|\/)(?:CONTEXT|BRIEF|REVIEW)\.md$|(?:^|\/)(?:\.|node_modules\/)|(?:^|\/)(?:\.env(?:\..*)?|\.ssh|[^/]*(?:secret|credential)[^/]*)(?:\/|$)|\.(?:pem|key|p12)$/i;
 const DRAFT_BYTES = 256 * 1024;
-// A step's output, as shown when opened: cut in the middle past this (Codex keeps 64 KB).
 const OUTPUT_BYTES = 64 * 1024;
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -50,11 +36,6 @@ function clone(value) {
   return structuredClone(value);
 }
 
-/**
- * What the person is asked when work cannot get past a problem on its own.
- * Work never ends on a problem: it waits for their answer with everything
- * it made, and carries on in the same session.
- */
 function problemQuestion(error) {
   if (error.code === "QUALITY_REVIEW_UNAVAILABLE") return "The work is finished, but my quality check couldn't run, so I've held the result back instead of handing it over unchecked. Shall I try again?";
   const reason = String(error.message ?? "it stopped unexpectedly").trim().replace(/[.!?]$/, "");
@@ -76,7 +57,6 @@ function abortableDelay(ms, signal) {
   });
 }
 
-/** Accepts both the review shape and the older {pass, issues} verdict. */
 function normalizeReviewShape(review) {
   const pass = review?.verdict ? review.verdict === "accept" : review?.pass !== false;
   const missing = review?.missing ?? (pass ? [] : review?.issues ?? []);
@@ -116,43 +96,8 @@ function safeTaskId(taskId) {
   return taskId;
 }
 
-export function createFixedCapabilityProfiles({ projectRoot = PROJECT_ROOT } = {}) {
-  const extension = resolve(projectRoot, "apps/worker/scoped-tools-extension.mjs");
-  const skill = resolve(projectRoot, "apps/worker/skills/extended-task/SKILL.md");
+export function createFixedCapabilityProfiles() {
   return Object.freeze({
-    "no-tools-v1": Object.freeze({
-      capability: "no-tools-v1",
-      tools: Object.freeze([]),
-      extensionPaths: Object.freeze([]),
-      skillPaths: Object.freeze([]),
-      requireContext: false,
-      requireArtifact: false,
-      budget: Object.freeze({ maxTotalTokens: 8_000, maxCostUsd: 0.02, maxToolCalls: 0 }),
-    }),
-    "scoped-workspace-v1": Object.freeze({
-      capability: "scoped-workspace-v1",
-      tools: Object.freeze(["workspace_read", "workspace_write", "workspace_list", "workspace_grep", "workspace_run"]),
-      extensionPaths: Object.freeze([extension]),
-      skillPaths: Object.freeze([skill]),
-      requireContext: true,
-      requireArtifact: true,
-      // Usage is summed over every model call (cache reads excluded), so a
-      // multi-step tool run needs more headroom than one final-call figure.
-      budget: Object.freeze({ maxTotalTokens: 60_000, maxCostUsd: 0.03, maxToolCalls: 24 }),
-      review: Object.freeze({ maxRounds: 2 }),
-    }),
-    "standing-brief-v1": Object.freeze({
-      capability: "standing-brief-v1",
-      tools: Object.freeze(["workspace_read", "workspace_write", "workspace_list", "workspace_grep", "workspace_run"]),
-      extensionPaths: Object.freeze([extension]),
-      skillPaths: Object.freeze([skill]),
-      requireContext: true,
-      requireArtifact: true,
-      // Usage is summed over every model call (cache reads excluded), so a
-      // multi-step tool run needs more headroom than one final-call figure.
-      budget: Object.freeze({ maxTotalTokens: 60_000, maxCostUsd: 0.03, maxToolCalls: 24 }),
-      review: Object.freeze({ maxRounds: 2 }),
-    }),
     "openclaw-general-v1": Object.freeze({
       capability: "openclaw-general-v1",
       tools: Object.freeze([]),
@@ -188,7 +133,6 @@ async function writeArtifact(root, relativeName, contents) {
   return destination;
 }
 
-/** Owns the in-process lifecycle around AssistantSupervisor and PiWorkerAdapter. */
 export class AssistantWorkerService {
   constructor({
     supervisor,
@@ -206,25 +150,13 @@ export class AssistantWorkerService {
     provider = process.env.EV_WORKER_PROVIDER ?? "opencode-go",
     model = process.env.EV_WORKER_MODEL ?? "deepseek-v4.1-flash",
     expectedVersion = process.env.EV_PI_VERSION ?? "0.84.4",
-    // The watchdog: an agent that shows no progress for this long is restarted.
     stallMs = Number(process.env.EV_WORKER_STALL_MS ?? 600_000),
     settlementDelayMs = Number(process.env.EV_WORKER_SETTLEMENT_DELAY_MS ?? 0),
     reviewHoldMs = (process.env.EV_REVIEW_HOLD_MS ?? "30000,120000").split(",").map(Number).filter((ms) => ms >= 0),
-    // Every OpenClaw turn runs in a container (image EV_OPENCLAW_IMAGE, built
-    // from docker/openclaw) that sees only its own task folder; see
-    // openClawCommand. EV_OPENCLAW_SANDBOX=host runs agents uncontained, as
-    // the person, and should only be used when asked for.
     openClawSandbox = process.env.EV_OPENCLAW_SANDBOX === "host" ? null : { image: process.env.EV_OPENCLAW_IMAGE || "ev-openclaw" },
-    // How agents reach their model without a key (model-relay.mjs).
     relay = null,
-    // What an agent's model waits for, or null when it is usable (the
-    // daemon passes workerAccountWait).
     accountWait = () => null,
-    // The model a piece of work runs on, and the one its reviewer uses
-    // (model-guide.mjs: EV's choice for the work). Null means the defaults.
     models = null,
-    // What an agent's container sees of this machine (place.mjs):
-    // { forTask(task) -> containerFiles, note(task) -> what the agent is told }.
     files = null
   }) {
     if (!supervisor) throw codedError("INVALID_SERVICE", "supervisor is required");
@@ -257,30 +189,15 @@ export class AssistantWorkerService {
     this.queueSequence = 0;
     this.started = false;
     this.stopping = false;
-    this.adapterFactory = adapterFactory ?? (({ profile, task, workspacePath, sessionDir, contextPath }) => profile.capability === "openclaw-general-v1"
-      ? new OpenClawWorkerAdapter({
-        taskId: task.taskId, workspacePath, sessionDir, stallMs: this.stallMs, homeDir: this._home(task.taskId), relay: this.relay,
-        ...(this.models ? { model: this.models.forWork(task) } : {}),
-        sandbox: this.openClawSandbox && {
-          ...this.openClawSandbox,
-          mountRoot: task.input.sharedWorkspace ? resolve(this.workspaceRoot, dirname(task.input.sharedWorkspace)) : workspacePath,
-          files: this.files ? () => this.files.forTask(task) : null
-        }
-      })
-      : new PiWorkerAdapter({
-      executable: this.executable,
-      sessionDir,
-      cwd: workspacePath,
-      stallMs: this.stallMs,
-      provider: this.provider,
-      model: this.model,
-      expectedVersion: this.expectedVersion,
-      tools: profile.tools,
-      extensionPaths: profile.extensionPaths,
-      skillPaths: profile.skillPaths,
-      contextPaths: contextPath ? [contextPath] : [],
-      env: { EV_WORKSPACE_ROOT: workspacePath, EV_TASK_ID: task.taskId },
-      }));
+    this.adapterFactory = adapterFactory ?? (({ task, workspacePath, sessionDir }) => new OpenClawWorkerAdapter({
+      taskId: task.taskId, workspacePath, sessionDir, stallMs: this.stallMs, homeDir: this._home(task.taskId), relay: this.relay,
+      ...(this.models ? { model: this.models.forWork(task) } : {}),
+      sandbox: this.openClawSandbox && {
+        ...this.openClawSandbox,
+        mountRoot: task.input.sharedWorkspace ? resolve(this.workspaceRoot, dirname(task.input.sharedWorkspace)) : workspacePath,
+        files: this.files ? () => this.files.forTask(task) : null
+      }
+    }));
   }
 
   async start() {
@@ -298,13 +215,6 @@ export class AssistantWorkerService {
     return { recovery, taskIds: tasks.map((task) => task.taskId) };
   }
 
-  /**
-   * The input for new work, checked but not yet stored: the caller stores it
-   * with `supervisor.insertTask` (in its own transaction if it likes) and then
-   * calls `dispatch`. `layout: "shared"` gives the work a goal folder with a
-   * shared directory EV writes the brief into; the agent works in
-   * `<goal>/tasks/<taskId>`. Without it the task has one directory.
-   */
   newTask({ taskId, capability, prompt, workspace, context = null, artifact = null, metadata = null, layout = null }) {
     if (this.stopping) throw codedError("WORKER_SERVICE_STOPPING", "The worker service is stopping");
     const id = safeTaskId(taskId);
@@ -331,11 +241,6 @@ export class AssistantWorkerService {
     return task;
   }
 
-  /**
-   * Puts work on hold. The hold is stored before the agent is touched: that
-   * revokes the run's fencing token, so nothing it hands in later can land.
-   * Its session, workspace and files stay, ready to carry on.
-   */
   async holdTask({ taskId, reason = "user-requested", commandId = null, expectedRevision = null }) {
     const command = commandId
       ? await this.supervisor.commandTask({ taskId, commandId, type: "hold", expectedRevision, reason })
@@ -344,7 +249,6 @@ export class AssistantWorkerService {
     return { replayed: command.replayed, task: await this.supervisor.getTask(taskId) };
   }
 
-  /** Ends the agent run of work already put on hold, and waits for it to wind down. */
   async stopRun(taskId) {
     const active = this.activeRuns.get(taskId);
     if (!active) return;
@@ -355,11 +259,6 @@ export class AssistantWorkerService {
     await active.promise;
   }
 
-  /**
-   * Passes something the person said to a piece of work. A running agent gets
-   * it at its next step in the same session; waiting, held or delivered work
-   * carries on with it.
-   */
   async instructTask({ taskId, text, source = null }) {
     if (typeof text !== "string" || !text.trim()) throw codedError("INVALID_INSTRUCTION", "instruction text is required");
     const task = await this.supervisor.addInstruction({ taskId, text: text.trim().slice(0, 4_000), source });
@@ -367,15 +266,6 @@ export class AssistantWorkerService {
     return task;
   }
 
-  /**
-   * Brings what the person just said to a running agent now rather than when
-   * its turn ends. An agent cannot be handed a message mid-run (GitHub issue
-   * 27), so EV stops it and resumes the same session with the message:
-   * "next" waits for the step it is in to finish (at most STEER_WAIT_MS),
-   * "interrupt" stops it at once. Either way nothing is lost; a step cut
-   * short is named to the agent as possibly half done. Returns whether a
-   * running agent was reached; otherwise the message waits for its next turn.
-   */
   steer(taskId, { mode = "next" } = {}) {
     const active = this.activeRuns.get(taskId);
     if (!active?.isGeneral || !active.run || active.stopRequested || active.shutdownRequested) return false;
@@ -383,8 +273,6 @@ export class AssistantWorkerService {
       if (mode === "interrupt") this._steerStop(active);
       return true;
     }
-    // "next" waits for the step under way when the message came, not for a
-    // quiet moment: a busy agent may start its next step in the same read.
     const waitFor = active.maker?.running()?.id ?? null;
     active.steering = { mode, waitFor };
     if (mode === "interrupt" || !waitFor) this._steerStop(active);
@@ -406,7 +294,6 @@ export class AssistantWorkerService {
     active.adapter.stop(active.run, { steer: true }).catch(() => {});
   }
 
-  /** Work on hold carries on as it was, replay-safe by the page's command id. */
   async carryOnTask({ taskId, commandId, expectedRevision = null }) {
     const command = await this.supervisor.commandTask({ taskId, commandId, type: "carry_on", expectedRevision });
     const task = await this.supervisor.getTask(taskId);
@@ -414,10 +301,6 @@ export class AssistantWorkerService {
     return { replayed: command.replayed, task };
   }
 
-  /**
-   * What an agent has made so far in its work folder: drafts, not reviewed,
-   * read-only. EV's own files and anything that may hold a secret are left out.
-   */
   async drafts(taskId) {
     const task = await this.supervisor.getTask(taskId);
     const root = resolve(this.workspaceRoot, relativePath(task.input.workspace, "workspace"));
@@ -440,7 +323,6 @@ export class AssistantWorkerService {
     return files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
   }
 
-  /** One draft's text as it is now (up to DRAFT_BYTES), never anything outside the work folder. */
   async draft(taskId, path) {
     if (typeof path !== "string" || !path || NOT_DRAFTS.test(path)) throw codedError("DRAFT_NOT_FOUND", "No such draft");
     const task = await this.supervisor.getTask(taskId);
@@ -455,11 +337,6 @@ export class AssistantWorkerService {
     return { ...meta, text: bytes.toString("utf8") };
   }
 
-  /**
-   * What one step printed, read from the agent's own transcript when asked
-   * (it is not copied into EV's store), cut in the middle to OUTPUT_BYTES.
-   * Null when the transcript no longer has it.
-   */
   stepOutput(taskId, stepId) {
     const result = this._transcriptEvents(taskId).find((event) => event?.message?.role === "toolResult" && event.message.toolCallId === stepId)?.message;
     if (!result) return null;
@@ -476,7 +353,6 @@ export class AssistantWorkerService {
     return task.history.some((event) => event.type === "instruction" && event.sequence > through);
   }
 
-  /** Instructions recorded since the agent last saw any, marked as seen. */
   async _takeInstructions(active) {
     const task = await this.supervisor.getTask(active.taskId);
     const through = task.history.findLast((event) => event.type === "instructions_applied")?.through ?? 0;
@@ -489,10 +365,6 @@ export class AssistantWorkerService {
     return texts;
   }
 
-  /**
-   * What the person said after the brief was written becomes part of it, so
-   * the agent, BRIEF.md and the reviewer all judge against the same thing.
-   */
   async _addUpdates(active, task, texts) {
     if (!active.brief || !texts.length) return;
     active.brief.updates = [...(active.brief.updates ?? []), ...texts];
@@ -500,21 +372,15 @@ export class AssistantWorkerService {
     if (sharedPath) await writeSharedFiles(sharedPath, { "BRIEF.md": renderBrief(active.brief) }).catch(() => {});
   }
 
-  /** Updates already applied in earlier runs of this task (before a restart or a pause). */
   _appliedUpdates(task) {
     const through = task.history.findLast((event) => event.type === "instructions_applied")?.through ?? 0;
     return task.history.filter((event) => event.type === "instruction" && event.sequence <= through).map((event) => event.text);
   }
 
   async recover() {
-    // Calling supervisor.recover while this service owns a live run would
-    // deliberately invalidate that run and start a duplicate. A same-process
-    // recovery request is therefore a no-op; daemon startup has no active map.
     if (this.activeRuns.size) {
       return { recoveredTaskIds: [], skippedActiveTaskIds: [...this.activeRuns.keys()] };
     }
-    // A run with no recorded end was live when EV died: its agent may still
-    // be running. It is stopped before anything else takes over that work.
     for (const run of this.supervisor.liveRuns()) {
       await stopLeftoverRun(run).catch(() => {});
       this.supervisor.endRun(run.runId, "EV restarted");
@@ -560,11 +426,6 @@ export class AssistantWorkerService {
     await Promise.allSettled(active.map((entry) => entry.promise));
   }
 
-  /**
-   * Each piece of work's agent has its own home, made with its workspace and
-   * kept with it, so its session survives a restart and no other work can
-   * read what it left there. It never sees the person's own home.
-   */
   _home(taskId) {
     return join(this.homeRoot, safeTaskId(taskId));
   }
@@ -599,18 +460,13 @@ export class AssistantWorkerService {
     return workspacePath;
   }
 
-  /** Starts (or queues for a free agent) work that is stored and queued. */
   dispatch(taskId) {
     if (this.activeRuns.has(taskId)) return this.activeRuns.get(taskId).promise;
     const active = { taskId, run: null, runId: null, lease: null, adapter: null, stopRequested: false, shutdownRequested: false, settlementTimer: null, releaseSettlement: null, promise: null };
     active.promise = this._execute(active).finally(() => {
       this.activeRuns.delete(taskId);
-      // Work put on hold and sent something again before its old run had
-      // wound down is queued once more: it starts now, in the same session.
       if (active.lease && !this.stopping) this.supervisor.getTask(taskId).then((task) => { if (task.status === "queued") this.dispatch(taskId); }).catch(() => {});
     });
-    // EV's main agent tells the person when work settles; a failing listener
-    // must never affect the task itself.
     if (this.onTaskSettled) active.promise.then((task) => task && this.onTaskSettled(task)).catch(() => {});
     this.activeRuns.set(taskId, active);
     return active.promise;
@@ -637,7 +493,6 @@ export class AssistantWorkerService {
     return PRIORITY.interactive;
   }
 
-  /** The budget left for this task's next run, across all its rounds. */
   _remainingBudget(active, profile) {
     const total = active.brief?.budget?.maxTotalTokens && profile.capability === "openclaw-general-v1"
       ? { maxTotalTokens: active.brief.budget.maxTotalTokens, maxCostUsd: 0, maxToolCalls: -1 }
@@ -651,18 +506,10 @@ export class AssistantWorkerService {
     };
   }
 
-  /**
-   * One prompt to the agent. An agent that crashes or goes silent past the
-   * stall limit is restarted in the same session, with its files, a few
-   * times; if it still cannot get on, its last result goes back to the
-   * caller, which puts the problem to the person.
-   */
   async _runWorker(active, prompt, options = {}) {
     let result = await this._runSteerable(active, prompt, options);
     for (let restart = 1; active.isGeneral && ["failed", "stalled"].includes(result?.status) && restart <= RESTARTS_BEFORE_ASKING; restart++) {
       if (active.stopRequested || active.shutdownRequested) break;
-      // The agent stopped because its model account is limited or signed
-      // out: the work waits for the account, and that is not a restart.
       const wait = this.accountWait(active.adapter?.model, active.task?.taskId ?? null);
       if (wait) {
         await this._holdForAccount(active, wait, "the agent");
@@ -676,7 +523,6 @@ export class AssistantWorkerService {
     return result;
   }
 
-  /** One agent turn, resumed in the same session each time the person steers it. */
   async _runSteerable(active, prompt, options = {}) {
     let result = await this._runOnce(active, prompt, options);
     while (result?.status === "steered" && !active.stopRequested && !active.shutdownRequested) {
@@ -690,7 +536,6 @@ export class AssistantWorkerService {
     return result;
   }
 
-  /** One agent turn. `phase` is the "now" line once it is under way. */
   async _runOnce(active, prompt, { reuseCompleted = true, sessionId = active.runId, budget: budgetOverride = null, phase = "Working" } = {}) {
     if (active.isGeneral && this.runningWorkers >= this.maxConcurrentWorkers) await this._phase(active, "Waiting for an available agent");
     const release = await new Promise((resolve) => {
@@ -699,7 +544,6 @@ export class AssistantWorkerService {
     });
     if (!release) return { status: "stopped" };
     let result;
-    // The run's own row: its process, its last sign of progress, how it ended.
     const runRow = randomUUID();
     let opened = false;
     let notedAt = 0;
@@ -708,16 +552,12 @@ export class AssistantWorkerService {
       notedAt = Date.now();
       try { this.supervisor.runProgress(runRow); } catch {}
     };
-    // What the agent does, read from its transcript as it works: finished
-    // steps go out at once, the step running now becomes the "now" line.
     const maker = new StepMaker({ runId: runRow });
     active.maker = maker;
     const onEvents = (events) => {
       const { done, running } = maker.add(events);
       const latest = running ?? done.at(-1);
       this._steps(active, done, latest && { text: latest.label, step: { id: latest.id, kind: latest.kind, startedAt: latest.startedAt, running: Boolean(running) }, model: maker.model });
-      // Once the step steering waits for has finished, the message goes in; a
-      // step the agent already began after it is the one cut short.
       if (active.steering && !maker.isOpen(active.steering.waitFor)) this._steerStop(active);
     };
     try {
@@ -753,11 +593,6 @@ export class AssistantWorkerService {
     return result;
   }
 
-  /**
-   * An agent stopped at its budget gets one short turn, in the same session,
-   * to say what it finished and what is left, so a stopped run still ends
-   * with something the person can use.
-   */
   async _wrapUp(active) {
     active.wrappingUp = true;
     try {
@@ -769,7 +604,6 @@ export class AssistantWorkerService {
     } finally { active.wrappingUp = false; }
   }
 
-  /** One fresh attempt after a failure that says nothing about the work. */
   async _runWorkerWithRetry(active, prompt, options = {}) {
     const result = await this._runWorker(active, prompt, options);
     if (active.isGeneral || !TRANSIENT_WORKER_CODES.has(result?.code) || active.stopRequested || active.shutdownRequested) return result;
@@ -781,11 +615,6 @@ export class AssistantWorkerService {
     return this.supervisor.recordProgress({ taskId: active.taskId, runId: active.runId, fencingToken: active.lease.fencingToken, type, data });
   }
 
-  /**
-   * A change of phase, as the "now" line, at once; the agent's first step
-   * after it replaces it at once too. Like any write of this run, it fails
-   * once the run is no longer current.
-   */
   async _phase(active, text) {
     clearTimeout(active.nowTimer);
     active.nowTimer = null;
@@ -794,11 +623,6 @@ export class AssistantWorkerService {
     this.supervisor.recordLive({ taskId: active.taskId, runId: active.runId, fencingToken: active.lease.fencingToken, now: { text } });
   }
 
-  /**
-   * Finished steps (stored at once) and the "now" line they suggest (at most
-   * every NOW_EVERY_MS; a later one replaces one still waiting). A run that
-   * is no longer current writes nothing, and the agent never waits for this.
-   */
   _steps(active, steps = [], now = null) {
     const at = new Date().toISOString();
     const stamped = steps.map((step) => ({ id: step.id ?? randomUUID(), startedAt: step.startedAt ?? at, endedAt: step.endedAt ?? at, ...step }));
@@ -819,7 +643,6 @@ export class AssistantWorkerService {
     catch (error) { if (!["STALE_FENCING_TOKEN", "INVALID_TASK_TRANSITION", "TASK_NOT_FOUND"].includes(error.code)) throw error; }
   }
 
-  /** Work EV briefed: the brief goes into the goal's shared folder, and one agent takes the whole job. */
   async _runBriefed(active, task) {
     const request = task.input.metadata.sourceRequest;
     active.brief = workBrief(task.input.metadata, this._appliedUpdates(task));
@@ -834,33 +657,18 @@ export class AssistantWorkerService {
     return this._runWorker(active, executionPrompt({ request, brief: active.brief, sharedPath, files: this.files?.note(task) }), { phase: "Starting on the work" });
   }
 
-  /**
-   * Carries on work that has run before, in the same session (keyed by task
-   * id) with its own context and files: after the person answered its
-   * question, after it was held or delivered and they came back to it, or
-   * after EV restarted under it. Spend, rounds and reviews come from its
-   * recorded events (see _restoreRunState).
-   */
   async _carryOn(active, task) {
     const request = task.input.metadata.sourceRequest;
     active.brief = workBrief(task.input.metadata, this._appliedUpdates(task));
-    // Where it stood before this run: waiting for an answer, resting, or interrupted.
     const stood = task.history.findLast((event) => ["input_needed", "held", "completed", "recovered", "interrupted"].includes(event.type))?.type;
     const asked = stood === "input_needed";
     const resting = stood === "held" || stood === "completed";
-    // The person has just answered, so the stuck check starts over from here.
     if (asked || resting) active.askedAt = { reviews: active.reviews?.length ?? 0, round: active.round };
     const said = await this._takeInstructions(active);
     const prompt = continuationPrompt({ request, brief: active.brief, answers: asked ? said : [], instructions: asked || resting ? [] : said, cameBack: resting ? { after: stood, said } : null, files: this.files?.note(task) });
-    // Only an interrupted run may hand in an answer it finished while EV was down.
     return this._runWorker(active, prompt, { reuseCompleted: !asked && !resting && !said.length, phase: asked ? "Carrying on with your answer" : resting ? "Picking this work back up" : "Carrying on where it left off" });
   }
 
-  /**
-   * The only host folders the reviewer may read on the agent's say-so: the
-   * folder the agent itself works in (its task folder, or the goal folder it
-   * shares with sibling agents). Nothing the agent could not already read.
-   */
   _reviewRoots(task, workspacePath) {
     return [task.input.sharedWorkspace ? resolve(this.workspaceRoot, dirname(task.input.sharedWorkspace)) : workspacePath].filter(Boolean);
   }
@@ -869,11 +677,6 @@ export class AssistantWorkerService {
     return task.input.sharedWorkspace ? resolve(this.workspaceRoot, relativePath(task.input.sharedWorkspace, "sharedWorkspace")) : null;
   }
 
-  /**
-   * A restart carries on the same review loop: spend, rounds and earlier
-   * reviews are rebuilt from the task's recorded events, so the token budget
-   * stays a real safety stop and the reviewer never sees round 1 again.
-   */
   _restoreRunState(active, task) {
     active.usage = emptyUsage();
     active.round = 1;
@@ -886,7 +689,6 @@ export class AssistantWorkerService {
       round, verdict, pass: verdict === "accept", intentMatch, summary, missing: missing ?? [], feedback: feedback ?? [], issues: verdict === "accept" ? [] : missing ?? [], progress, askPerson, unavailable
     }));
     active.round = Math.max(...reviews.map((event) => Number(event.round) || 1)) + 1;
-    // The answer the reviewer last sent back must not be handed in again.
     active.reuseBlocked = reviews.at(-1).verdict !== "accept";
   }
 
@@ -924,10 +726,7 @@ export class AssistantWorkerService {
           ? await this._runBriefed(active, task)
           : await this._runWorkerWithRetry(active, task.input.prompt, { phase: "Starting on the work" });
       if (active.shutdownRequested) return this.supervisor.getTask(taskId);
-      // Stopped because it was put on hold: the hold already says so.
       if (result.status === "stopped") return await this.supervisor.getTask(taskId);
-      // A general agent stopped at its budget keeps whatever it produced;
-      // review decides whether that is usable.
       const stoppedAtBudget = result.status === "budget_exceeded" && active.isGeneral && result.text;
       if (result.status !== "completed" && !stoppedAtBudget) throw codedError(result.code ?? "WORKER_ERROR", result.message ?? "The agent stopped before finishing");
       const exceeded = active.isGeneral ? null : exceededBudget(active.usage, profile.budget);
@@ -960,10 +759,7 @@ export class AssistantWorkerService {
         artifacts: receipts,
       });
     } catch (error) {
-      // Held or restarted under it: nothing more to record.
       if (error?.code === "STALE_FENCING_TOKEN" || !lease || !runId) return this.supervisor.getTask(taskId).catch(() => null);
-      // Its question, or a problem it could not get past: either way the
-      // person is asked, and the work waits with everything it made.
       const question = error?.code === "NEEDS_INPUT" ? error.question : problemQuestion(error ?? {});
       this._steps(active, [{ kind: "asked", label: `Asked you: ${question}`.slice(0, 300) }]);
       return await this.supervisor.waitForInput({
@@ -982,11 +778,6 @@ export class AssistantWorkerService {
     } catch { return null; }
   }
 
-  /**
-   * Waits until the model account `wait` names may be usable again: its
-   * reset time, or a minute when it waits for the person (a sign-in, an
-   * account). Says so once on the work. Throws if the work is stopped.
-   */
   async _holdForAccount(active, wait, who) {
     const message = wait.reason === "cap" ? `Waiting for ${who}'s model: paying for ${wait.providerName} would go past the monthly cap.` : wait.until ? `Waiting for ${who}'s model: the ${wait.providerName} account is limited until ${clock(wait.until)}.` : `Waiting for ${who}'s model: the ${wait.providerName} account ${wait.reason === "none" ? "is not connected" : "needs a new sign-in"}.`;
     if (message !== active.holding) await this._phase(active, message.replace(/\.$/, ""));
@@ -1001,17 +792,12 @@ export class AssistantWorkerService {
     const round = active.round;
     await this.supervisor.beginVerification({ taskId: task.taskId, runId: active.runId, fencingToken: active.lease.fencingToken, round });
     if (active.isGeneral) await this._phase(active, round > 1 ? `Checking the revised result (round ${round})` : "Checking the result against the brief");
-    // Fail closed: an unchecked result is never delivered as done. The
-    // reviewer already retries provider blips; if it stays down, hold the
-    // result and try again later before giving up on delivery.
     let review;
     for (let attempt = 0; ; attempt++) {
       try {
         review = await this.reviewer({
           taskId: task.taskId, request, brief, report, round, previousReviews: active.reviews, hostNotes, personal: task.input.metadata?.reviewerMemory ?? "",
-          // A second opinion: a model other than the one that did the work, where EV named one.
           ...(this.models ? { spec: this.models.forReview(task, active.adapter?.model) } : {}),
-          // Work reopened after delivery: what the person already has, so the change can be checked against it.
           delivered: task.result?.report?.answer ?? task.result?.text ?? null,
           localRoots: this._reviewRoots(task, workspacePath), sessionEvents, workspacePath
         });
@@ -1019,10 +805,6 @@ export class AssistantWorkerService {
         break;
       } catch (error) {
         if (active.stopRequested || active.shutdownRequested) throw codedError("STALE_FENCING_TOKEN", "Task was stopped");
-        // No account can reach the reviewer's model yet (limited, or waiting
-        // for a sign-in): that is not the reviewer failing, so the result is
-        // held for as long as it takes, checking again at the reset or every
-        // minute, without counting towards giving up.
         if (error.wait) {
           attempt--;
           await this._holdForAccount(active, error.wait, "the review");
@@ -1059,12 +841,6 @@ export class AssistantWorkerService {
     return Boolean(exceededBudget(active.usage, budget));
   }
 
-  /**
-   * Fixed-profile (Pi) tasks: EV reviews the produced file against the task's
-   * brief and sends it back with the reviewer's feedback until it is accepted
-   * or the review rounds run out. There are no structural checks; whether the
-   * file is good is the reviewer's call.
-   */
   async _reviewArtifactResult(active, task, initial, workspacePath, artifactBefore) {
     if (!this.reviewer || !task.input.artifact) return { result: initial, review: null };
     const profile = active.profile;
@@ -1120,8 +896,6 @@ export class AssistantWorkerService {
   async _inspectDeliverables(report, workspacePath) {
     const checks = [];
     const root = await realpath(workspacePath);
-    // Agents sometimes declare paths from the goal root (tasks/<id>/file.md)
-    // rather than from their own task directory.
     const fromGoalRoot = `tasks/${basename(workspacePath)}/`;
     for (const item of report.deliverables) {
       if (item.path.startsWith(fromGoalRoot)) item.path = item.path.slice(fromGoalRoot.length);
@@ -1141,17 +915,6 @@ export class AssistantWorkerService {
     return checks;
   }
 
-  /**
-   * The review loop for general agents. EV reviews the agent's report against
-   * the brief; when the reviewer asks for changes, its feedback goes back to
-   * the same agent session (which keeps its context and files) and the
-   * revised result is reviewed again, until the reviewer accepts it. Only an
-   * accepted result is delivered as completed. When the loop is stuck (the
-   * reviewer needs the person, or rounds stop making progress), the person is
-   * asked instead of being handed half-done work, and the same session
-   * carries on with their answer. The token budget is a safety stop: past it, the best result is
-   * delivered as partial with exactly what is still missing.
-   */
   async _finishGeneralResult(active, task, initial, workspacePath) {
     const request = task.input.metadata?.sourceRequest ?? "";
     active.brief ??= workBrief(task.input.metadata ?? {});
@@ -1162,7 +925,6 @@ export class AssistantWorkerService {
     let best = null;
     let formatFixUsed = false;
     let stopReason = initial.stoppedAtBudget ? "budget" : null;
-    // One follow-up run in the same session; a budget stop keeps its text.
     const followUp = async (prompt) => {
       const next = await this._runWorker(active, prompt, { reuseCompleted: false, phase: "Taking your new message into account" });
       if (active.shutdownRequested || active.stopRequested) throw codedError("STALE_FENCING_TOKEN", "Task was stopped");
@@ -1171,8 +933,6 @@ export class AssistantWorkerService {
       return next;
     };
     for (;;) {
-      // Whatever the person said about this work while it ran goes to the
-      // agent before its result is judged, in the same session.
       const instructions = stopReason ? [] : await this._takeInstructions(active);
       if (instructions.length) {
         result = await followUp(continuationPrompt({ request, brief: active.brief, instructions }));
@@ -1186,7 +946,6 @@ export class AssistantWorkerService {
         throw codedError("NEEDS_INPUT", report.question, { question: report.question, answerSoFar: report.answer });
       }
       if (!report) {
-        // Format, not quality: one chance to restate the result as a report.
         if (formatFixUsed || stopReason || active.stopRequested || active.shutdownRequested) break;
         formatFixUsed = true;
         const repaired = await this._runWorker(active, revisionPrompt({ request, brief: active.brief, formatOnly: true, round: active.round, sharedPath }), { reuseCompleted: false, phase: "Restating its result in the form EV reads" });
@@ -1197,7 +956,6 @@ export class AssistantWorkerService {
         continue;
       }
       const deliverables = await this._inspectDeliverables(report, workspacePath);
-      // Host observations go to the reviewer as evidence, not as hard rules.
       const hostNotes = [...report.verification.issues, ...deliverables.filter((item) => !item.verified).map((item) => `Declared deliverable ${item.path}: ${item.reason}.`)];
       let review = null;
       if (report.outcome !== "blocked") {
@@ -1206,8 +964,6 @@ export class AssistantWorkerService {
           sessionEvents: this._transcriptEvents(task.taskId)
         });
       }
-      // A file the agent claims but that does not exist can never be
-      // delivered, whatever the review says; that is integrity, not taste.
       const missingFiles = deliverables.filter((item) => !item.verified).map((item) => `Declared deliverable ${item.path}: ${item.reason}.`);
       const unresolved = [...new Set([...(review ? (review.pass ? [] : [...review.missing, ...review.feedback]) : report.verification.issues), ...missingFiles])];
       report.verification = {
@@ -1218,8 +974,6 @@ export class AssistantWorkerService {
       };
       best = { result, report, issues: unresolved };
       if (!unresolved.length || report.outcome === "blocked") {
-        // Something the person said while the review ran must reach the work
-        // before it is delivered, even when the review passed.
         if (!stopReason && await this._hasPendingInstructions(active)) continue;
         break;
       }
@@ -1242,7 +996,6 @@ export class AssistantWorkerService {
     }
     if (!best) throw codedError("TASK_REPORT_INVALID", "The worker could not produce a usable task report after one correction.");
     const { report } = best;
-    // A budget stop is unfinished work even when the reviewer liked the write-up.
     if (stopReason === "budget") best.issues.push("EV stopped this task because it reached its budget.");
     if (best.issues.length && report.outcome === "completed") report.outcome = "partial";
     report.verification.unresolvedIssues = best.issues;
@@ -1251,15 +1004,9 @@ export class AssistantWorkerService {
     return best;
   }
 
-  /**
-   * The question to put to the person when the review loop cannot finish on
-   * its own: the reviewer says only they can unblock it, the last two rounds
-   * made no progress, or it has gone on too long. Null while it is improving.
-   */
   _stuckQuestion(active, review, unresolved) {
     if (review?.askPerson) return review.askPerson;
     const since = active.reviews.slice(active.askedAt.reviews);
-    // Stalled: the reviewer says so twice running, or the open points did not change.
     const key = JSON.stringify(unresolved);
     const unchanged = active.lastUnresolved === key;
     active.lastUnresolved = key;

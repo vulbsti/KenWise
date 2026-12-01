@@ -5,19 +5,6 @@ import { ERASED_TEXT, codedError } from "./store.mjs";
 import { toolName } from "./outside-sessions.mjs";
 import { threadFacts } from "./threads.mjs";
 
-/**
- * What EV's tools do, for one turn over one inbox item. Lookups (search,
- * read) answer at once from the store. Actions are gathered as the turn goes
- * and carried out together by `commit`, in the transaction that marks the item
- * handled: a crash before it means the item is handled again from the start,
- * after it never. Each tool tells EV exactly what will happen (or why
- * nothing will), so it never tells the person something that is not true.
- *
- * Anything an agent, a reviewer, a web page or another tool's session wrote
- * reaches EV only here, as the result of a lookup.
- */
-
-// Work at rest: no agent is on it, and its session and files are kept.
 const RESTING = new Set(["held", "completed"]);
 const READ_LIMIT = 60_000;
 
@@ -32,7 +19,6 @@ const required = (value, name) => {
 };
 const list = (value) => (Array.isArray(value) ? value : value ? [value] : []).map((item) => String(item).trim()).filter(Boolean);
 
-/** Where a piece of work stands, in words. */
 export function workState(task) {
   const report = task.result?.report;
   switch (task.status) {
@@ -46,7 +32,6 @@ export function workState(task) {
   }
 }
 
-/** The ids EV uses: "work:<id>", "message:<id>", "result:<id>", "memory:<revision id>", "history:<line id>", "session:<imported message id>", "thread:<id>", "model:<note about models>". */
 function parseRef(store, id) {
   const value = required(id, "id");
   const match = /^(work|message|result|memory|history|session|thread|model):(.+)$/.exec(value);
@@ -62,21 +47,12 @@ function parseRef(store, id) {
   throw codedError("NOT_FOUND", `Nothing has the id ${value}`);
 }
 
-/**
- * Search and read over the store, for EV's tools and the page. `supervisor`
- * and `memory` give the records their current state.
- */
 export function lookups({ store, supervisor, memory }) {
   const workRow = (workId) => store.db.prepare("SELECT work_id, status, input_json FROM work WHERE work_id = ?").get(workId);
   const outsideRow = (messageId) => store.db.prepare("SELECT m.session_id, m.seq, m.role, s.tool, s.project, s.path, s.source_session_id, s.imported_at FROM outside_messages m JOIN outside_sessions s ON s.session_id = m.session_id WHERE m.message_id = ?").get(messageId);
   const titleOf = (row) => { try { return JSON.parse(row.input_json)?.metadata?.title ?? null; } catch { return null; } };
   const threads = threadFacts(store);
 
-  /**
-   * Full-text hits, each with the threads of work it is in. `thread` keeps
-   * only hits in that thread; `mark` marks the matched words in the excerpt
-   * (for the page).
-   */
   function search(query, { exclude = [], limit = 8, thread = null, mark = false } = {}) {
     const inThread = thread ? threads.live(String(thread).replace(/^thread:/, "")) : null;
     if (thread && !inThread) return [];
@@ -227,17 +203,7 @@ export function lookups({ store, supervisor, memory }) {
   return { search, read };
 }
 
-/**
- * One turn's tools. `newWork({ taskId, title, request })` builds the input of
- * a new piece of work without storing it. Call `run` for each tool call, then
- * `commit` once with what EV said.
- */
 export function createTurn({ store, supervisor, workers, memory, ownerId, item, newWork, regroup = null, models = null, files = null, log = console.error }) {
-  /**
-   * EV's choice of model for new work, checked against what the person can
-   * reach: { first: { spec, why }, second: { spec, why } }, or null when no
-   * guide is in use. A model they cannot reach goes back to EV to choose again.
-   */
   const chosenModels = (model) => {
     if (!models) return null;
     const named = (name, why, which) => {
@@ -259,7 +225,6 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
   const regroups = [];
   const granted = [];
   const done = [];
-  // The calls EV made on its reading of the person, and its readings of their words for a piece of work.
   const calls = [];
   const readings = [];
   const noteCall = (value) => {
@@ -297,7 +262,6 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
       return "Added to your message to the person. Their answer arrives as their next message.";
     },
     async start_work({ title, request, notes = [], read_as: readAs = [], model = null, call }) {
-      // The notes EV judged bear on this work, by id; anything that is not a memory is ignored.
       const claims = list(notes).flatMap((id) => { try { const ref = parseRef(store, id); return ref.kind === "memory" ? [ref.key] : []; } catch { return []; } });
       const choice = chosenModels(model);
       const work = await newWork({ taskId: randomUUID(), title: required(title, "title").slice(0, 140), request: required(request, "request").slice(0, 8_000), notes: claims, model: choice });
@@ -335,11 +299,9 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
       done.push("asked for the threads of work to be organised");
       return "The threads of work are organised again in the background once this turn ends, which takes a minute or two. The person sees what changed where the threads are listed, and can undo it there.";
     },
-    // A folder becomes writable only on the person's own words in this message.
     async grant({ folder, scope = "always", work = null, quote }) {
       if (!files) throw codedError("NOT_AVAILABLE", "Folders cannot be granted here");
       if (!isQuoteOf(quote, message.content)) throw codedError("NOT_THEIR_WORDS", "Nothing was granted: a folder becomes writable only on the person's own words, and those words are not in their message. Ask them; they can also allow it under Settings, Files.");
-      // Work started in this same turn can be named too: its grant is written with it.
       const staged = work ? started.find((entry) => `work:${entry.taskId}` === work || entry.taskId === work) : null;
       const task = staged ?? (work ? await findWork(work) : null);
       if (scope !== "always" && !task) throw codedError("INVALID_TOOL_INPUT", "work is required for a grant to one piece of work or one goal");
@@ -421,18 +383,12 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
       return tools[name](args ?? {});
     },
 
-    /** The one message the person sees from this turn; `closing` is EV's last text, used when it sent nothing else. */
     reply(closing = "") {
       return said.length ? said.join("\n\n") : closing.trim() || null;
     },
 
-    /** Whether this turn decided to do anything besides talk. */
     acted: () => done.length > 0,
 
-    /**
-     * Carries out the turn's actions and marks the item handled, all in one
-     * transaction, then sets the agents going.
-     */
     commit({ reply, recentWork = "" }) {
       const work = [...started.map(({ taskId }) => ({ workId: taskId, how: "started" })), ...told.map(({ taskId }) => ({ workId: taskId, how: "told" })), ...stopped.map(({ taskId }) => ({ workId: taskId, how: "stopped" }))];
       const queued = [];
@@ -440,8 +396,6 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
         for (const work of started) supervisor.insertTask(work);
         for (const { taskId, reason } of stopped) supervisor.hold(taskId, { reason, source: message.messageId });
         for (const { taskId, text } of told) if (supervisor.instruct({ taskId, text, source: message.clientMessageId }) === "queued") queued.push(taskId);
-        // Each erase follows its links: a memory to the events and messages it
-        // was learned from, a message to its reply, its events and the history.
         for (const { kind, key } of forgotten) {
           if (kind === "memory") memory.erase({ ownerId, targetType: "claim", targetId: key });
           else if (kind === "situations") memory.eraseSituations({ ownerId, claimId: key });
@@ -458,7 +412,6 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
         });
         for (const entry of granted) entry.record = files.grant({ ...entry, source: `message:${message.messageId}`, notify: false });
         if (remembered.length) {
-          // What EV saved rests on this turn, so forgetting it later follows the link back here.
           memory.addSource({ sourceId: eventId, ownerId, sourceType: "conversation", sourceRef: `event:${eventId}`, metadata: { conversationId } });
           for (const { text, kind, theirs } of remembered) {
             memory.createClaim({ ownerId, kind, subject: "user", predicate: kind, value: { text }, sourceIds: [eventId], authorType: theirs ? "user" : "ev-learned", status: theirs ? "active" : "candidate", confidence: theirs ? 1 : 0.5 });
@@ -468,7 +421,6 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
       for (const { record } of granted) if (record?.added) files.changed(record.grant, "granted");
       for (const { taskId } of started) workers.dispatch(taskId);
       for (const taskId of queued) workers.dispatch(taskId);
-      // Running work gets what it was told at its next step, not when its turn ends.
       for (const { taskId } of told) if (!queued.includes(taskId)) workers.steer?.(taskId, { mode: "next" });
       for (const note of regroups) regroup(note);
       for (const { taskId } of stopped) workers.stopRun(taskId).catch((error) => log(`[${new Date().toISOString()}] Could not stop the agent of work:${taskId}: ${error.message}`));

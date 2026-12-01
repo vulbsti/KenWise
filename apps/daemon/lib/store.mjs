@@ -3,22 +3,6 @@ import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { ensurePrivateDirectorySync, secureDatabaseFilesSync } from "./file-permissions.mjs";
 
-/**
- * Everything EV keeps, in one SQLite file. Large content (delivered files,
- * agent workspaces) lives in folders beside it, and the records here point at
- * it. Rules:
- *
- * - Ids are random. Nothing is identified by a title, a position or a time.
- * - Records link to where they came from: a message to every piece of work it
- *   started, was sent into, stopped or reports on; a result to its work; an event to its
- *   conversation, work and message; a memory to the events it rests on.
- * - State and the event that explains it are written in one transaction.
- * - Erase follows those links, and then clears what SQLite keeps of the old
- *   bytes (secure_delete for free space, a truncating checkpoint for the WAL).
- * - One full-text index covers messages, work, results, memory, the dated
- *   history and sessions imported from other tools, kept in step with them by
- *   triggers, so erasing a record erases its entry too.
- */
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -283,60 +267,6 @@ CREATE TABLE IF NOT EXISTS learning (
   last_error TEXT
 );
 
--- Standing work: a watched source, what was seen, and the work it prepared.
-CREATE TABLE IF NOT EXISTS standing_responsibilities (
-  responsibility_id TEXT PRIMARY KEY,
-  owner_id TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('active', 'revoked', 'expired')),
-  mandate_version INTEGER NOT NULL,
-  mandate_json TEXT NOT NULL,
-  last_source_revision TEXT,
-  last_cursor TEXT,
-  last_material_hash TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  revoked_at TEXT,
-  revoke_reason TEXT,
-  revision INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS standing_active_resource ON standing_responsibilities (
-  owner_id, json_extract(mandate_json, '$.resourceRef'), json_extract(mandate_json, '$.reportingDestination')
-) WHERE status = 'active';
-CREATE TABLE IF NOT EXISTS standing_observations (
-  observation_id TEXT PRIMARY KEY,
-  responsibility_id TEXT NOT NULL REFERENCES standing_responsibilities(responsibility_id),
-  mandate_version INTEGER NOT NULL,
-  source_revision TEXT NOT NULL,
-  cursor TEXT,
-  state TEXT NOT NULL CHECK (state IN ('fresh', 'unchanged', 'stale', 'no_data', 'out_of_order', 'duplicate', 'conflict', 'revoked')),
-  material_change INTEGER NOT NULL CHECK (material_change IN (0, 1)),
-  payload_json TEXT NOT NULL,
-  payload_hash TEXT NOT NULL,
-  material_hash TEXT,
-  observed_at TEXT,
-  received_at TEXT NOT NULL,
-  reason TEXT,
-  UNIQUE (responsibility_id, source_revision)
-);
-CREATE TABLE IF NOT EXISTS standing_prepared_tasks (
-  task_id TEXT PRIMARY KEY,
-  responsibility_id TEXT NOT NULL REFERENCES standing_responsibilities(responsibility_id),
-  observation_id TEXT NOT NULL REFERENCES standing_observations(observation_id),
-  mandate_version INTEGER NOT NULL,
-  source_revision TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('queued', 'revoked', 'consumed')),
-  input_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  supervisor_task_id TEXT,
-  consumed_at TEXT,
-  submission_confirmed_at TEXT,
-  UNIQUE (responsibility_id, source_revision)
-);
-
--- A session the person had in another tool (outside_sessions), and what was
--- said in it (outside_messages), written by the importers. source_id is the
--- tool's own id for the message, so importing again never adds it twice;
--- read_to is how many bytes of the file have been read.
 CREATE TABLE IF NOT EXISTS outside_sessions (
   session_id TEXT PRIMARY KEY,
   tool TEXT NOT NULL,
@@ -500,9 +430,7 @@ END;
 `;
 
 export const ERASED_TEXT = "[forgotten]";
-/** What a thread is called after something in it was forgotten, until the next organise run names it again. */
 export const FORGOTTEN_NAME = "Untitled (being renamed)";
-/** What a marked search excerpt puts around each matched word (characters no one types). */
 export const MARK = ["\u0002", "\u0003"];
 const ERASED_DATA = JSON.stringify({ erased: true });
 
@@ -527,7 +455,6 @@ function mapMessage(row, work = []) {
     content: row.content,
     clientMessageId: row.client_message_id,
     replyTo: row.reply_to,
-    // The first piece of work it is about, for callers that show one.
     taskId: work[0]?.taskId ?? null,
     work,
     intent: parse(row.intent_json),
@@ -536,7 +463,6 @@ function mapMessage(row, work = []) {
   };
 }
 
-/** Opens (or creates) EV's store. One connection per process. */
 export function openStore({ path = ":memory:" } = {}) {
   const onDisk = path !== ":memory:";
   if (onDisk) ensurePrivateDirectorySync(dirname(path));
@@ -547,13 +473,11 @@ export function openStore({ path = ":memory:" } = {}) {
   let scrubAfterCommit = false;
   let wrote = false;
   const listeners = new Set();
-  /** Tells whoever listens that new events are committed (once per transaction). */
   function changed() {
     wrote = false;
-    for (const listener of listeners) { try { listener(); } catch { /* a listener never breaks a write */ } }
+    for (const listener of listeners) { try { listener(); } catch {  } }
   }
 
-  /** Runs `fn` in one transaction; nested calls join it as a savepoint. */
   function tx(fn) {
     if (depth) {
       const name = `s${depth++}`;
@@ -569,12 +493,11 @@ export function openStore({ path = ":memory:" } = {}) {
     catch (error) {
       scrubAfterCommit = false;
       wrote = false;
-      try { db.exec("ROLLBACK"); } catch { /* keep the original error */ }
+      try { db.exec("ROLLBACK"); } catch {  }
       throw error;
     } finally { depth = 0; }
     if (scrubAfterCommit) {
       scrubAfterCommit = false;
-      // Erased bytes can still sit in the WAL; move every page home and empty it.
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     }
     if (wrote) changed();
@@ -592,7 +515,6 @@ export function openStore({ path = ":memory:" } = {}) {
     return counter(key);
   }
 
-  /** Appends one event. Call it inside the transaction that changes the state it explains. */
   function event({ type, conversationId = null, workId = null, messageId = null, responsibilityId = null, data = {} }) {
     const eventId = randomUUID();
     const at = now();
@@ -606,7 +528,6 @@ export function openStore({ path = ":memory:" } = {}) {
     return parse(db.prepare("SELECT value_json FROM settings WHERE key = ?").get(key)?.value_json);
   }
 
-  /** Saves a setting with the event that tells open pages about it. */
   function saveSetting(key, value) {
     return tx(() => {
       db.prepare("INSERT INTO settings (key, value_json, at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, at = excluded.at").run(key, JSON.stringify(value), now());
@@ -614,23 +535,19 @@ export function openStore({ path = ":memory:" } = {}) {
     });
   }
 
-  /** Calls `listener` after each committed change; returns a function that stops it. */
   function onChange(listener) {
     listeners.add(listener);
     return () => listeners.delete(listener);
   }
 
-  /** The newest event's position: what a page has seen once it is up to date. */
   function lastSeq() {
     return db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").get().seq;
   }
 
-  /** Events after position `after`, oldest first. */
   function eventsAfter(after, limit = 500) {
     return db.prepare("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?").all(after, limit).map(mapEvent);
   }
 
-  /** One piece of work's (or responsibility's) events, oldest first, leaving out the types in `except`. */
   function events({ workId, responsibilityId, except = [] }) {
     const [column, value] = workId ? ["work_id", workId] : ["responsibility_id", responsibilityId];
     const skip = except.length ? ` AND type NOT IN (${except.map(() => "?").join(", ")})` : "";
@@ -642,15 +559,12 @@ export function openStore({ path = ":memory:" } = {}) {
     return row ? mapEvent(row) : null;
   }
 
-  // ---------------------------------------------------------- conversations
-
   function workOf(messageId) {
     return db.prepare("SELECT work_id, how FROM message_work WHERE message_id = ? ORDER BY at, rowid").all(messageId).map((row) => ({ taskId: row.work_id, how: row.how }));
   }
   const message = (row) => row ? mapMessage(row, workOf(row.message_id)) : null;
   const messageById = (messageId) => message(db.prepare("SELECT * FROM messages WHERE message_id = ?").get(messageId));
 
-  /** Ties a message to pieces of work ({ workId, how }); a link already there keeps its first meaning. */
   function link(messageId, work) {
     for (const { workId, how } of work) if (workId) db.prepare("INSERT OR IGNORE INTO message_work (message_id, work_id, how, at) VALUES (?, ?, ?, ?)").run(messageId, workId, how, Date.now());
   }
@@ -675,17 +589,11 @@ export function openStore({ path = ":memory:" } = {}) {
     return { userMessage, assistantMessage: message(reply), intent: userMessage.intent, work: userMessage.work };
   }
 
-  // ------------------------------------------------------------------ inbox
-
   function mapItem(row) {
     if (!row) return null;
     return { itemId: row.item_id, conversationId: row.conversation_id, kind: row.kind, at: row.at, message: messageById(row.message_id) };
   }
 
-  /**
-   * Saves the person's message and puts it in its conversation's inbox, before
-   * EV has read it. Sending the same clientMessageId again returns the saved one.
-   */
   function receive({ conversationId, clientMessageId, text }) {
     return tx(() => {
       const existing = db.prepare("SELECT * FROM messages WHERE client_message_id = ? AND role = 'user'").get(clientMessageId);
@@ -697,13 +605,6 @@ export function openStore({ path = ":memory:" } = {}) {
     });
   }
 
-  /**
-   * What the person typed straight to one piece of work's agent (the pane
-   * beside the chat). It is kept in the conversation and tied to that work,
-   * so EV sees what was said, but it does not go to EV's inbox: EV is not the
-   * one being asked. Its client id is kept as "pane:<id>", which marks it.
-   * Call it inside the transaction that passes it to the work.
-   */
   function toAgent({ conversationId, clientMessageId, text, workId }) {
     return tx(() => {
       const id = `pane:${clientMessageId}`;
@@ -715,23 +616,14 @@ export function openStore({ path = ":memory:" } = {}) {
     });
   }
 
-  /** The oldest item in this conversation's inbox that EV has not handled. */
   function nextItem(conversationId) {
     return mapItem(db.prepare("SELECT * FROM inbox WHERE conversation_id = ? AND handled_at IS NULL ORDER BY seq LIMIT 1").get(conversationId));
   }
 
-  /** Conversations with something waiting in their inbox. */
   function waitingConversations() {
     return db.prepare("SELECT DISTINCT conversation_id FROM inbox WHERE handled_at IS NULL").all().map((row) => row.conversation_id);
   }
 
-  /**
-   * Records what EV did about an item and marks it handled, in one
-   * transaction: its reply, every piece of work the message started, was sent
-   * into or stopped (`work`: [{ workId, how }], tied to the message and the reply),
-   * and the "turn" event the learner reads. Call it inside the transaction
-   * that starts or instructs that work, so neither can happen without the other.
-   */
   function handled(itemId, { reply = null, work = [], intent = null, data = {} } = {}) {
     return tx(() => {
       const row = db.prepare("SELECT * FROM inbox WHERE item_id = ?").get(itemId);
@@ -748,7 +640,6 @@ export function openStore({ path = ":memory:" } = {}) {
     });
   }
 
-  /** A message EV sends on its own (work finished, work stuck). `key` makes it idempotent. */
   function recordUpdate({ conversationId, key, content, workId = null }) {
     const clientMessageId = `update:${key}`;
     return tx(() => {
@@ -764,33 +655,22 @@ export function openStore({ path = ":memory:" } = {}) {
     return db.prepare("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq").all(conversationId).map(message);
   }
 
-  /** Up to `limit` messages of a conversation before position `before`, oldest first. */
   function messagesBefore(conversationId, before = Number.MAX_SAFE_INTEGER, limit = 100) {
     return db.prepare("SELECT * FROM messages WHERE conversation_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?").all(conversationId, before, limit).reverse().map(message);
   }
 
-  /** These messages, in the order they were said. */
   function messagesByIds(ids) {
     return ids.map(messageById).filter(Boolean).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.sequence - b.sequence);
   }
 
-  /** A message and the replies to it. */
   function messageWithReplies(messageId) {
     return db.prepare("SELECT * FROM messages WHERE message_id = ? OR reply_to = ? ORDER BY seq").all(messageId, messageId).map(message);
   }
 
-  /** The person's messages and EV's replies to them, oldest first; `before` limits them to earlier messages. */
   function listTurns(conversationId, { before = Number.MAX_SAFE_INTEGER } = {}) {
     return db.prepare("SELECT message_id FROM messages WHERE conversation_id = ? AND role = 'user' AND seq < ? ORDER BY seq").all(conversationId, before).map((row) => getTurn(row.message_id));
   }
 
-  // ------------------------------------------------------------------ erase
-
-  /**
-   * Takes an erased event out of the history. A line that rested only on it
-   * goes; any other line loses the learner's words (they may name what was
-   * forgotten) and is marked to be written again from what remains.
-   */
   function dropFromHistory(eventId) {
     const lines = db.prepare("SELECT line_id FROM history_events WHERE event_id = ?").all(eventId).map((row) => row.line_id);
     db.prepare("DELETE FROM history_events WHERE event_id = ?").run(eventId);
@@ -800,14 +680,6 @@ export function openStore({ path = ":memory:" } = {}) {
     }
   }
 
-  /**
-   * Takes an erased item out of the threads. Its gist goes, and so does its
-   * place in every thread. Each thread it was in loses its name and its card,
-   * now and in the record kept to undo a regroup, because either may repeat
-   * what was said. Until the next organise run (which the threads engine
-   * starts soon after) such a thread is called FORGOTTEN_NAME. A thread left
-   * with nothing in it goes, with any thread merged into it.
-   */
   function dropFromThreads(item) {
     db.prepare("UPDATE filing SET gist = NULL WHERE item = ?").run(item);
     const touched = db.prepare("SELECT thread_id FROM thread_links WHERE item = ?").all(item).map((row) => row.thread_id);
@@ -818,7 +690,6 @@ export function openStore({ path = ":memory:" } = {}) {
       db.prepare("UPDATE threads SET name = ?, card = NULL, updated_at = ? WHERE thread_id = ?").run(FORGOTTEN_NAME, now(), threadId);
       db.prepare("UPDATE regroup_threads SET name = ?, card = NULL WHERE thread_id = ?").run(FORGOTTEN_NAME, threadId);
       if (db.prepare("SELECT 1 FROM thread_links WHERE thread_id = ?").get(threadId)) continue;
-      // Empty now: it goes, and so does every thread that was folded into it (they hold nothing either).
       const gone = [threadId];
       for (let index = 0; index < gone.length; index++) gone.push(...db.prepare("SELECT thread_id FROM threads WHERE merged_into = ?").all(gone[index]).map((row) => row.thread_id));
       for (const id of gone.reverse()) {
@@ -830,7 +701,6 @@ export function openStore({ path = ":memory:" } = {}) {
     }
   }
 
-  /** Removes a message's words, and its reply's, and blanks every event about them and the history lines that rest on those. */
   function eraseMessage(messageId) {
     tx(() => {
       const ids = [messageId, ...db.prepare("SELECT message_id FROM messages WHERE reply_to = ?").all(messageId).map((row) => row.message_id)];
@@ -840,7 +710,6 @@ export function openStore({ path = ":memory:" } = {}) {
         for (const row of db.prepare("SELECT event_id FROM events WHERE message_id = ?").all(id)) { dropFromHistory(row.event_id); dropSituations(row.event_id); dropFromPortrait(`event:${row.event_id}`); }
         dropFromThreads(`message:${id}`);
       }
-      // So an open page hears that these words are gone.
       for (const id of ids) {
         const row = db.prepare("SELECT conversation_id FROM messages WHERE message_id = ?").get(id);
         if (row) event({ type: "erased", conversationId: row.conversation_id, messageId: id });
@@ -849,17 +718,10 @@ export function openStore({ path = ":memory:" } = {}) {
     });
   }
 
-  /** What was going on when an event was seen, as memory recorded it, goes with the event. */
   function dropSituations(eventId) {
     db.prepare("DELETE FROM memory_situations WHERE source_id = ?").run(eventId);
   }
 
-  /**
-   * Blanks the words of every portrait line, in every version, that rests on
-   * `ref` (memory:<claim id> or event:<event id>), and that version's
-   * question, which may name it too. The portrait is then written again from
-   * what remains (meta portrait_forgot).
-   */
   function dropFromPortrait(ref) {
     const hit = db.prepare("SELECT DISTINCT version_id, line_id FROM portrait_evidence WHERE ref = ?").all(ref);
     if (!hit.length) return;
@@ -871,7 +733,6 @@ export function openStore({ path = ":memory:" } = {}) {
     scrubAfterCommit = true;
   }
 
-  /** Blanks one event, takes it out of the history, and follows its link to the message it records. */
   function eraseEvent(eventId) {
     tx(() => {
       const row = db.prepare("SELECT message_id FROM events WHERE event_id = ?").get(eventId);
@@ -885,7 +746,6 @@ export function openStore({ path = ":memory:" } = {}) {
     });
   }
 
-  /** Removes the words of one message imported from another tool's session; it stays marked as forgotten, so importing the file again does not bring it back. */
   function eraseOutsideMessage(messageId) {
     tx(() => {
       db.prepare("UPDATE outside_messages SET content = ? WHERE message_id = ?").run(ERASED_TEXT, messageId);
@@ -895,17 +755,8 @@ export function openStore({ path = ":memory:" } = {}) {
     });
   }
 
-  /** Marks that this transaction removed words, so the WAL is emptied after it commits. */
   function erased() { scrubAfterCommit = true; }
 
-  // ----------------------------------------------------------------- search
-
-  /**
-   * The best matches for `query` across everything indexed, as
-   * { ref, conversationId, at, excerpt }. A record is found by any of the
-   * query's words (stemmed), ranked by how well it matches them all. With
-   * `mark`, the matched words in the excerpt sit between MARK[0] and MARK[1].
-   */
   function search(query, { limit = 8, exclude = [], mark = false } = {}) {
     const words = [...new Set(String(query ?? "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, 24);
     if (!words.length) return [];

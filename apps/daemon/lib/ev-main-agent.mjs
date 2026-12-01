@@ -2,24 +2,11 @@ import { readFileSync } from "node:fs";
 import { nowLine } from "./local-time.mjs";
 import { modelTurn, toolResult, userMessage } from "./ev-model.mjs";
 
-/**
- * EV's main agent: the coordinator between the person and the agents. It
- * takes one inbox item at a time and handles it as a tool loop: it is shown a
- * small, stable picture (who the person is, the work in this conversation,
- * the recent conversation, today's date) and looks up everything else itself.
- * Whatever it decides, it does through the tools below, several in one turn
- * if the message calls for that. It has no tool that executes anything.
- *
- * What each tool does is carried out by the caller (`run`), which tells EV
- * what actually happened; nothing here reads the person's words to decide.
- */
-
 const SYSTEM_PROMPT = readFileSync(new URL("../skills/coordinator.md", import.meta.url), "utf8");
 
 const string = (description) => ({ type: "string", description });
 const strings = (description) => ({ type: "array", items: { type: "string" }, description });
 const tool = (name, description, properties, required = Object.keys(properties)) => ({ name, description, parameters: { type: "object", properties, required, additionalProperties: false } });
-// The calls log: what EV decided on its reading of the person, recorded with the reply in the same step.
 const call = {
   type: "object",
   description: "Only when this rests on your reading of the person rather than on what they asked: the call you made (kept it short, explained in full, assumed instead of asking, went ahead without checking). The person sees it later and can tell you it was right or not; that is how your judgement gets corrected.",
@@ -31,7 +18,6 @@ const call = {
   required: ["made", "why", "other"],
   additionalProperties: false
 };
-// Which model the work runs on: EV's judgement, with a line of why that is saved with the work.
 const model = {
   type: "object",
   description: "The model this work runs on, from the models listed in your picture, and a second choice.",
@@ -95,10 +81,8 @@ export const TOOLS = [
   })
 ];
 
-/** A turn that never comes to an end is stopped here, and nothing it decided is carried out. */
 const MAX_STEPS = 40;
 
-/** What EV is shown for one message: the stable picture first, the message last. */
 export function turnPrompt({ now = new Date(), portrait = "", profile = "", history = "", recent = "", work = "", models = "", files = "", message }) {
   return [
     nowLine(now),
@@ -113,13 +97,6 @@ export function turnPrompt({ now = new Date(), portrait = "", profile = "", hist
   ].join("\n\n");
 }
 
-/**
- * Runs EV's turn: model, tool calls, their results, until the model stops
- * calling tools. `run(name, args)` carries out one tool call and returns what
- * happened, as text; a thrown error goes back to EV as a failed call. Returns
- * the model's closing text. Throws (with the model's `code`) when the model
- * cannot be reached, and TURN_TOO_LONG when the turn does not end.
- */
 export async function takeTurn({ prompt, run, session, ...options }) {
   const context = { systemPrompt: SYSTEM_PROMPT, messages: [userMessage(prompt)], tools: TOOLS };
   for (let step = 0; step < MAX_STEPS; step++) {
@@ -138,11 +115,6 @@ export async function takeTurn({ prompt, run, session, ...options }) {
 
 const text = (value, max = 2_000) => typeof value === "string" ? value.trim().slice(0, max) : "";
 
-/**
- * The message EV posts to the conversation when delegated work settles. It
- * says what was done (or what is missing) in EV's voice; the full result
- * stays on the task card. Returns null for states that need no message.
- */
 export function taskUpdate(task) {
   if (!task || task.input?.metadata?.parentTaskId) return null;
   const title = task.input?.metadata?.title ?? "your request";
