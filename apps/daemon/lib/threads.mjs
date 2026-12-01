@@ -3,33 +3,6 @@ import { readFileSync } from "node:fs";
 import { ERASED_TEXT, FORGOTTEN_NAME, codedError } from "./store.mjs";
 import { callModel, modelTurn, parseModelJson, sessionHeader, toolResult, userMessage } from "./ev-model.mjs";
 
-/**
- * Threads of work: the one conversation, grouped by the work it is about.
- *
- * An item (the person's message, a piece of work, an imported session) is
- * placed in a thread in one of four ways:
- *
- * - inherited: code follows a link. A message that told or stopped a piece of
- *   work goes where that work is; work goes where the message that started
- *   it went. No model.
- * - filer: a small model reads the item against the thread cards, after the
- *   turn, in the background, and writes a one-line gist of it. It only
- *   chooses among threads that exist and never creates one; anything that fits
- *   none stays "not grouped yet".
- * - grouper: an organise run, on a decent model following the grouping skill,
- *   creates threads for what is not grouped and reshapes the rest. It returns
- *   operations; code applies them in one transaction and keeps what was there
- *   before, so the latest run can be undone whole.
- * - person: a move the person made. It is pinned: nothing else moves it.
- *   Taking an item out of a thread ("not this thread") is not a pin: the item
- *   may be placed anywhere else, but never back in that thread (thread_out).
- *
- * Code owns these facts: an item with no thread is listed as "not grouped
- * yet", so nothing is ever lost; a pinned item is never moved by a model; a
- * thread's id survives rename and merge; filing never holds up a reply.
- * Models own the meaning: which thread, what is new work, what to call it.
- */
-
 const GROUPING_SKILL = readFileSync(new URL("../skills/grouping.md", import.meta.url), "utf8");
 const FILING_SKILL = readFileSync(new URL("../skills/filing.md", import.meta.url), "utf8");
 const DAY = 86_400_000;
@@ -44,7 +17,6 @@ const clip = (value, max) => {
 };
 const when = (iso) => iso ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : "unknown";
 
-/** A setting such as EV_REGROUP_EVERY as milliseconds: "7d", "12h", "90m", "2w", or a bare number of days. 0 or "off" turns it off. */
 export function every(name, fallback, text = process.env[name]) {
   const value = String(text ?? fallback).trim().toLowerCase();
   if (!value || value === "off" || value === "0") return 0;
@@ -53,16 +25,11 @@ export function every(name, fallback, text = process.env[name]) {
   return Math.round(Number(match[1]) * UNITS[match[2] || "d"]);
 }
 
-/** How often the threads are organised (EV_REGROUP_EVERY, default 7d). */
 export const regroupEvery = (text = process.env.EV_REGROUP_EVERY) => every("EV_REGROUP_EVERY", "7d", text);
 
-// ------------------------------------------------------------- reading
-
-/** Facts about threads and items, straight from the store. */
 export function threadFacts(store) {
   const db = store.db;
 
-  /** The live thread an id stands for now, following merges; null if there is none. */
   function live(threadId) {
     let id = threadId;
     for (let hop = 0; id && hop < 50; hop++) {
@@ -77,7 +44,6 @@ export function threadFacts(store) {
   const linksOf = (item) => db.prepare("SELECT thread_id, by, sure, at FROM thread_links WHERE item = ? ORDER BY at, thread_id").all(item);
   const threadsOfItem = (item) => [...new Set(linksOf(item).map((row) => live(row.thread_id)).filter(Boolean))];
 
-  /** The items a message belongs with: the person's message itself, the message EV replied to, or the work an update reports on. */
   function itemsOfMessage(messageId) {
     const row = db.prepare("SELECT role, reply_to FROM messages WHERE message_id = ?").get(messageId);
     if (!row) return [];
@@ -89,7 +55,6 @@ export function threadFacts(store) {
   const union = (items) => [...new Set(items.flatMap(threadsOfItem))];
   const messageThreads = (messageId) => union(itemsOfMessage(messageId));
 
-  /** Where a search hit lives (by its ref): the threads of the item behind it. */
   function refThreads(ref) {
     const at = ref.indexOf(":");
     const kind = ref.slice(0, at), key = ref.slice(at + 1);
@@ -112,12 +77,6 @@ export function threadFacts(store) {
   };
   const liveThreads = () => db.prepare("SELECT thread_id FROM threads WHERE merged_into IS NULL ORDER BY created_at").all().map((row) => thread(row.thread_id));
 
-  /**
-   * Every item there is, oldest first: each message from the person that EV
-   * has handled (and that was not forgotten), each piece of work EV started,
-   * and each imported session. `where` narrows it to items with or without a
-   * filing row, links, and so on, through the joined filing row f.
-   */
   function items(where = "1", args = [], limit = -1) {
     return db.prepare(`
       SELECT x.*, f.gist, f.filed_at, f.attempts, f.pinned FROM (
@@ -135,7 +94,6 @@ export function threadFacts(store) {
   }
   const unlinked = "NOT EXISTS (SELECT 1 FROM thread_links t WHERE t.item = x.item)";
 
-  /** An item's words, for a reader: the person's message with EV's reply, a work's title and brief, a session's opening. */
   function describe(item, { long = false } = {}) {
     const at = item.indexOf(":");
     const kind = item.slice(0, at), key = item.slice(at + 1);
@@ -160,12 +118,9 @@ export function threadFacts(store) {
     return "";
   }
 
-  /** Threads the person took this item out of, as they now are (a merged thread counts as the one it became). */
   const outOf = (item) => [...new Set(db.prepare("SELECT thread_id FROM thread_out WHERE item = ?").all(item).map((row) => live(row.thread_id)).filter(Boolean))];
-  /** Whether the person took the item out of this thread. */
   const keptOut = (item, threadId) => outOf(item).includes(threadId);
 
-  /** A line about an item for the grouper and EV: its date, ref and gist (or its words when it has none), and any thread the person took it out of. */
   const itemLine = (row) => {
     const out = outOf(row.item).map((threadId) => `thread:${threadId} "${thread(threadId)?.name ?? ""}"`);
     return `- [${when(row.at)}] ${row.item}: ${row.gist ?? describe(row.item).replace(/\n/g, " ")}${out.length ? ` (the person took this out of ${out.join(" and ")}: never put it back there)` : ""}`;
@@ -174,9 +129,6 @@ export function threadFacts(store) {
   return { live, linksOf, outOf, keptOut, threadsOfItem, itemsOfMessage, messageThreads, refThreads, thread, liveThreads, items, unlinked, describe, itemLine };
 }
 
-// ------------------------------------------------------------- models
-
-/** What the filer is shown: the filing skill, the thread cards, the items to place, and the JSON contract. */
 export function filerPrompt({ threads, items, recent }) {
   return [
     FILING_SKILL.trim(),
@@ -191,7 +143,6 @@ export function filerPrompt({ threads, items, recent }) {
   ].filter(Boolean).join("\n\n");
 }
 
-/** The default filer: one short call on the FILER model. */
 export async function fileItems({ threads, items, recent }) {
   return callModel({
     input: filerPrompt({ threads, items, recent }),
@@ -207,7 +158,6 @@ const GROUPER_TOOLS = [
   { name: "read", description: "Open one record by id in full: message:…, work:…, result:…, memory:…, history:…, session:…, or thread:… (a thread with every item in it).", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false } }
 ];
 
-/** The default grouper: a tool loop on the GROUPER model following the grouping skill, ending in a JSON list of operations. */
 export async function groupThreads({ prompt, lookups, session }) {
   const context = { systemPrompt: GROUPING_SKILL, messages: [userMessage(prompt)], tools: GROUPER_TOOLS };
   for (let step = 0; step < GROUPER_STEPS; step++) {
@@ -227,13 +177,6 @@ export async function groupThreads({ prompt, lookups, session }) {
   throw codedError("GROUPER_UNAVAILABLE", `The organise run did not finish after ${GROUPER_STEPS} model calls`);
 }
 
-// ------------------------------------------------------------- engine
-
-/**
- * The filer and the organise runs, serial and in the background: nothing
- * here is ever awaited by EV's turn. `kick()` files what is waiting; the
- * timer (EV_REGROUP_EVERY) and `regroup()` organise.
- */
 export class Threads {
   constructor({ store, lookups = null, profile = () => "", file = fileItems, group = groupThreads, every = regroupEvery(), now = () => Date.now(), log = (message) => console.error(`[${new Date().toISOString()}] ${message}`) }) {
     this.store = store;
@@ -254,7 +197,6 @@ export class Threads {
   iso() { return new Date(this.now()).toISOString(); }
   hasModel(fn, standard) { return fn !== standard || Boolean(process.env.OPENCODE_API); }
 
-  /** Files whatever is waiting, after what is already queued. Never awaited by a turn. */
   kick() {
     if (this.queued) return this.chain;
     this.queued = true;
@@ -264,10 +206,8 @@ export class Threads {
     return this.chain;
   }
 
-  /** Resolves when everything queued so far has run (for tests and shutdown, never for a turn). */
   async idle() { for (let chain; chain !== this.chain;) { chain = this.chain; await chain; } }
 
-  /** Records that items changed thread, so an open page redraws them (one event per message or work). */
   _announce(items) {
     for (const item of new Set(items)) {
       const [kind, key] = [item.slice(0, item.indexOf(":")), item.slice(item.indexOf(":") + 1)];
@@ -275,7 +215,6 @@ export class Threads {
     }
   }
 
-  /** Links an item to threads. A thread the person took it out of is never linked again, except by the person. */
   _link(item, threadIds, by, sure = null) {
     const at = this.iso();
     for (const threadId of threadIds) if (by === "person" || !this.facts.keptOut(item, threadId)) this.db.prepare("INSERT OR IGNORE INTO thread_links (item, thread_id, by, sure, at) VALUES (?, ?, ?, ?, ?)").run(item, threadId, by, sure, at);
@@ -286,7 +225,6 @@ export class Threads {
       ON CONFLICT(item) DO UPDATE SET filed_at = excluded.filed_at${gist === undefined ? "" : ", gist = excluded.gist"}`).run(item, gist ?? null, this.iso());
   }
 
-  /** Items placed by following links, with no model. Returns how many. */
   _inherit() {
     const { facts } = this;
     let placed = 0;
@@ -333,7 +271,6 @@ export class Threads {
     try {
       answer = await this.file({ threads, items: batch.map((row) => ({ item: row.item, at: row.at, text: facts.describe(row.item, { long: true }) })), recent });
     } catch (error) {
-      // The items stay where they are (not grouped yet) and are tried again on the next pass.
       this.store.tx(() => {
         for (const row of batch) this.db.prepare(`INSERT INTO filing (item, attempts, last_error) VALUES (?, 1, ?)
           ON CONFLICT(item) DO UPDATE SET attempts = attempts + 1, last_error = excluded.last_error`).run(row.item, String(error.message).slice(0, 500));
@@ -346,7 +283,6 @@ export class Threads {
       const changed = [];
       for (const row of batch) {
         const entry = placed.get(row.item);
-        // An item the person placed meanwhile, or one that was forgotten, is left alone.
         if (this.db.prepare("SELECT 1 FROM filing WHERE item = ? AND pinned = 1").get(row.item)) continue;
         if (!this.facts.items("x.item = ?", [row.item]).length) continue;
         const gist = typeof entry?.gist === "string" && entry.gist.trim() ? clip(entry.gist, 200) : null;
@@ -362,11 +298,6 @@ export class Threads {
     return true;
   }
 
-  /**
-   * A thread that lost its name and card to a forget is renamed by an organise
-   * run soon, not at the next timer (it is invisible to the filer meanwhile).
-   * One try an hour, so a grouper that cannot name it does not loop.
-   */
   _renameAfterForget() {
     if (!this.db.prepare("SELECT 1 FROM threads WHERE merged_into IS NULL AND name = ?").get(FORGOTTEN_NAME)) return;
     if (this.lastRename && this.now() - this.lastRename < 3_600_000) return;
@@ -374,9 +305,6 @@ export class Threads {
     void this.regroup({ why: "forgot" });
   }
 
-  // ----------------------------------------------------------- organising
-
-  /** When the next organise run is due (ms), or null when there is nothing to organise yet. */
   dueAt() {
     if (!this.every) return null;
     const last = this.db.prepare("SELECT MAX(at) AS at FROM regroups").get()?.at;
@@ -385,7 +313,6 @@ export class Threads {
     return from ? Date.parse(from) + this.every : null;
   }
 
-  /** Sets the timer for the next organise run. */
   schedule() {
     if (this.timer || this.stopped) return;
     const due = this.dueAt();
@@ -395,7 +322,6 @@ export class Threads {
       this.timer = null;
       if (this.now() >= (this.dueAt() ?? Infinity)) {
         this.regroup({ why: this.db.prepare("SELECT 1 FROM regroups").get() ? "timer" : "first" }).then((result) => {
-          // A run that could not reach its model tries again in an hour.
           if (!result.ok && !this.stopped) this.timer = setTimeout(() => { this.timer = null; this.schedule(); }, 3_600_000);
           else this.schedule();
         });
@@ -406,7 +332,6 @@ export class Threads {
 
   stop() { this.stopped = true; clearTimeout(this.timer); this.timer = null; }
 
-  /** What the grouper is shown: why it runs, the person, every thread with its items, and what is not grouped yet. */
   grouperPrompt({ why, note }) {
     const { facts } = this;
     const threads = facts.liveThreads().map((thread) => {
@@ -451,7 +376,6 @@ export class Threads {
     ].join("\n\n");
   }
 
-  /** Runs one organise run now (queued after any filing). Resolves to { ok, regroupId?, summary?, error? }. */
   regroup({ why = "asked", note = "" } = {}) {
     const run = this.chain.then(() => this._regroup({ why, note }));
     this.chain = run.then(() => {}, () => {});
@@ -469,13 +393,6 @@ export class Threads {
     return { ok: true, ...result };
   }
 
-  /**
-   * Applies an organise run's operations in one transaction. Anything that
-   * names a thread or item that does not exist, or would move an item the
-   * person placed, is skipped and reported; the rest lands together. What
-   * each touched thread and item was before is kept, so the run can be
-   * undone, and only the latest run's record is kept.
-   */
   apply(ops, { why = "asked" } = {}) {
     const { facts, db } = this;
     const regroupId = randomUUID();
@@ -554,7 +471,6 @@ export class Threads {
           const item = itemRef(op.item, kind);
           if (!item) continue;
           const target = kind === "add" ? op.thread ?? op.to : op.to;
-          // A move to nothing puts the item back under "not grouped yet".
           if (kind === "move" && (target === null || target === undefined || target === "")) { place(item, [], { only: true }); continue; }
           const to = threadRef(target);
           if (!to) { skipped.push(`${kind}: no thread ${target}`); continue; }
@@ -575,7 +491,6 @@ export class Threads {
         counts.placed && `${counts.placed} item${counts.placed > 1 ? "s" : ""} placed`
       ].filter(Boolean).join(", ") || "Nothing changed";
       db.prepare("UPDATE regroups SET summary = ? WHERE regroup_id = ?").run(summary, regroupId);
-      // Only the latest run can be undone; earlier records keep their summary only.
       db.prepare("DELETE FROM regroup_threads WHERE regroup_id <> ?").run(regroupId);
       db.prepare("DELETE FROM regroup_links WHERE regroup_id <> ?").run(regroupId);
       this._announce([...touchedItems]);
@@ -584,7 +499,6 @@ export class Threads {
     return { regroupId, summary: db.prepare("SELECT summary FROM regroups WHERE regroup_id = ?").get(regroupId).summary, skipped };
   }
 
-  /** Puts back what the latest organise run changed, as a whole. A move the person made since is kept. */
   undo(regroupId) {
     const { facts, db } = this;
     const latest = db.prepare("SELECT * FROM regroups ORDER BY at DESC, rowid DESC LIMIT 1").get();
@@ -593,9 +507,7 @@ export class Threads {
     const items = [];
     this.store.tx(() => {
       const threads = db.prepare("SELECT * FROM regroup_threads WHERE regroup_id = ?").all(regroupId);
-      // A move the person made after the run stands; one they made before it was carried along by it (a merge) and goes back with it.
       const pinned = (item) => db.prepare("SELECT 1 FROM filing WHERE item = ? AND pinned = 1 AND filed_at > ?").get(item, latest.at);
-      // Threads the run created go; whatever was filed into them since waits to be filed again.
       for (const thread of threads.filter((row) => !row.existed)) {
         for (const { item } of db.prepare("SELECT item FROM thread_links WHERE thread_id = ?").all(thread.thread_id)) {
           if (pinned(item) || db.prepare("SELECT 1 FROM regroup_links WHERE regroup_id = ? AND item = ?").get(regroupId, item)) continue;
@@ -606,7 +518,6 @@ export class Threads {
       for (const row of db.prepare("SELECT * FROM regroup_links WHERE regroup_id = ?").all(regroupId)) {
         if (pinned(row.item)) continue;
         db.prepare("DELETE FROM thread_links WHERE item = ?").run(row.item);
-        // A thread removed since (emptied by a forget) is not brought back.
         for (const link of JSON.parse(row.links_json)) if (db.prepare("SELECT 1 FROM threads WHERE thread_id = ?").get(link.thread_id) && !facts.keptOut(row.item, facts.live(link.thread_id))) db.prepare("INSERT OR IGNORE INTO thread_links (item, thread_id, by, sure, at) VALUES (?, ?, ?, ?, ?)").run(row.item, link.thread_id, link.by, link.sure, link.at);
         items.push(row.item);
       }
@@ -627,7 +538,6 @@ export class Threads {
     return { regroupId, undone: true };
   }
 
-  /** The person puts an item in one thread, or in none (threadId null). It is pinned there for good. */
   move(item, threadId) {
     const { facts, db } = this;
     if (!facts.items("x.item = ?", [item]).length) throw codedError("ITEM_NOT_FOUND", `Nothing to move called ${item}`);
@@ -642,11 +552,6 @@ export class Threads {
     return { item, threads: facts.threadsOfItem(item) };
   }
 
-  /**
-   * The person says an item is not part of this thread. It leaves that thread
-   * for good, keeps any other thread it is in, and is not pinned: if it is in
-   * none, the next organise run may place it anywhere else.
-   */
   takeOut(item, threadId) {
     const { facts, db } = this;
     if (!facts.items("x.item = ?", [item]).length) throw codedError("ITEM_NOT_FOUND", `Nothing to move called ${item}`);

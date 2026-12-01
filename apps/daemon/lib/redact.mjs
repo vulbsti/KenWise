@@ -1,4 +1,3 @@
-/** Masks bearer tokens, key=value secrets and URL credentials in text shown to a model or the person. */
 export function redactEvidence(value) {
   return String(value ?? "")
     .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+/gi, "Bearer [REDACTED]")

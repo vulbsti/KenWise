@@ -11,8 +11,6 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-// These defaults are deliberately small. Callers can lower them, but cannot
-// raise them beyond the hard caps in this module.
 export const SCOPED_WORKSPACE_LIMITS = Object.freeze({
   maxReadBytes: 1 * 1024 * 1024,
   maxWriteBytes: 1 * 1024 * 1024,
@@ -108,16 +106,13 @@ async function safeWritePath(root, relativePath) {
 
 let bubblewrapProbe = null;
 
-// An installed bwrap can still be unusable, for example where AppArmor
-// restricts unprivileged user namespaces (Ubuntu 24.04), so it is run once
-// with the namespaces EV uses before it is trusted.
 function findBubblewrap() {
   bubblewrapProbe ??= (async () => {
     for (const candidate of ["/usr/bin/bwrap", "/bin/bwrap"]) {
       try {
         await access(candidate, constants.X_OK);
       } catch {
-        continue; // Try the next conventional location.
+        continue;
       }
       const probe = spawn(candidate, ["--die-with-parent", "--unshare-net", "--unshare-pid", "--ro-bind", "/", "/", "--", "true"], { stdio: "ignore" });
       const [code] = await once(probe, "close").catch(() => [1]);
@@ -131,8 +126,6 @@ function findBubblewrap() {
 function commandPathLooksUnsafe(argument) {
   if (isAbsolute(argument)) return true;
   if (argument.split("/").some((segment) => segment === "..")) return true;
-  // Reject absolute paths hidden in common option forms, such as
-  // --output=/tmp/out, while permitting ordinary workspace-relative args.
   return /=(\/|[A-Za-z]:[\\/])/.test(argument);
 }
 
@@ -163,8 +156,6 @@ async function readBoundedFile(absolute, maxBytes) {
     const metadata = await handle.stat();
     if (!metadata.isFile()) throw error("NOT_A_FILE", "path is not a regular file");
     if (metadata.size > maxBytes) throw error("IO_TOO_LARGE", `file exceeds ${maxBytes} bytes`);
-    // Read maxBytes + 1 at most. The stat check above is only an early
-    // rejection; a file can grow between stat and read.
     const buffer = Buffer.allocUnsafe(maxBytes + 1);
     let offset = 0;
     while (offset < buffer.byteLength) {
@@ -192,7 +183,6 @@ async function collectFiles(start, maxEntries) {
       const absolute = join(current, entry.name);
       if (entry.isDirectory()) pending.push(absolute);
       else if (entry.isFile()) files.push(absolute);
-      // Symlinks are intentionally neither followed nor read.
     }
   }
   return files;
@@ -333,9 +323,9 @@ export class ScopedWorkspace {
     const terminate = () => {
       if (terminated || child.exitCode !== null) return;
       terminated = true;
-      try { process.kill(-child.pid, "SIGTERM"); } catch { /* already gone */ }
+      try { process.kill(-child.pid, "SIGTERM"); } catch {  }
       setTimeout(() => {
-        try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+        try { process.kill(-child.pid, "SIGKILL"); } catch {  }
       }, 200).unref();
     };
     let timedOut = false;

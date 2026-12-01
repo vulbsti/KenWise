@@ -10,35 +10,8 @@ import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { opencodeConsoleOAuth } from "./opencode-console.mjs";
 import { ensurePrivateDirectorySync, ensurePrivateFileSync } from "./file-permissions.mjs";
 
-/**
- * How EV signs in to the providers that serve its models.
- *
- * A connection is one account at one provider: a key the person pasted, a
- * subscription they signed in to, or a key found in EV's environment. A
- * provider can hold several, and one is active. Each has a status that
- * changes what EV does: ready is used, limited is skipped until its time,
- * needs-sign-in is skipped until the person acts. A server blip is not a
- * status; the model layer retries those.
- *
- * What is not secret (provider, label, status, a hint) lives in EV's store,
- * with an event for every change of status. Keys and tokens live in one
- * file, secrets/credentials.json under the data directory, readable only by
- * the person's own user. That file is never indexed, never mounted into an
- * agent's container, and never sent to the page. pi-ai reads it through the
- * CredentialStore adapter below, so its sign-in and token refresh (under a
- * lock, so a rotated token is never refreshed twice) work unchanged.
- *
- * A key in the environment is found, not stored: it shows as a connection
- * that cannot be edited, and a stored connection for the same provider wins
- * over it. A failed refresh never falls back to the environment.
- */
-
 const APIS = { "anthropic-messages": anthropicMessagesApi, "openai-completions": openAICompletionsApi, "openai-responses": openAIResponsesApi };
-// Subscription sign-ins EV does not offer: Anthropic's terms forbid using a
-// Claude subscription in another app, and ChatGPT's own sign-in already
-// covers what the Codex one reaches.
 const NO_SIGN_IN = new Set(["anthropic", "openai-codex", "radius"]);
-// EV's old name for the OpenCode key, still read.
 const LEGACY_KEY = "OPENCODE_API";
 const LIMIT_FALLBACK_MS = 15 * 60_000;
 
@@ -61,7 +34,6 @@ CREATE INDEX IF NOT EXISTS connections_provider ON connections (provider);
 
 const coded = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 
-/** The secrets file: { connectionId: pi-ai Credential }, written whole and atomically, 0600. */
 class SecretsFile {
   constructor(path) { this.path = path; this.memory = path ? null : {}; }
   readAll() {
@@ -84,21 +56,16 @@ class SecretsFile {
 const hintOf = (credential) => credential?.type === "oauth" ? (credential.email ?? credential.accountId ?? "signed in") : credential?.key ? `…${credential.key.slice(-4)}` : null;
 
 export class Connections {
-  /**
-   * store: EV's store (omit for a throwaway, in-memory set, as in tests).
-   * dataRoot: where secrets/ goes. env: the environment keys are found in.
-   */
   constructor({ store = null, dataRoot = null, env = process.env } = {}) {
     this.store = store;
     this.env = env;
-    this.rows = new Map(); // without a store
+    this.rows = new Map();
     this.listeners = new Set();
     this.locks = new Map();
     if (store) store.db.exec(SCHEMA);
     this.secrets = new SecretsFile(dataRoot ? join(ensurePrivateDirectorySync(join(dataRoot, "secrets")), "credentials.json") : null);
     this.deviceIdPath = dataRoot ? join(dataRoot, "secrets", "device-id") : null;
     const self = this;
-    // pi-ai's view: one credential per provider, the one EV would use now.
     this.credentials = {
       async read(providerId) { const connection = self.serving(providerId); return connection?.method === "env" ? undefined : connection ? self.secrets.get(connection.id) : undefined; },
       async list() { return self._stored().map((connection) => ({ providerId: connection.provider, type: connection.method === "oauth" ? "oauth" : "api_key" })); },
@@ -118,28 +85,22 @@ export class Connections {
       fileExists: async (path) => existsSync(path.startsWith("~") ? join(homedir(), path.slice(1)) : path)
     };
     this.models = builtinModels({ credentials: this.credentials, authContext: this.authContext });
-    // pi-ai has no OpenCode sign-in; an OpenCode account reaches Zen and Go.
     for (const id of ["opencode", "opencode-go"]) {
       const provider = this.models.getProvider(id);
       if (provider) this.models.setProvider({ ...provider, auth: { ...provider.auth, oauth: opencodeConsoleOAuth } });
     }
-    // The person's own endpoints (Ollama, LM Studio, any compatible server), each a provider of its own.
     this.ownEndpoints = new Map();
     for (const endpoint of [].concat(store?.setting("endpoints") ?? [])) this._registerEndpoint(endpoint);
     this.envSources = new Map();
-    /** Settles once the environment has been looked through for keys. */
     this.scanned = this._scan();
   }
 
-  /** Opens the connections and looks through the environment for keys. */
   static async open(options) { const connections = new Connections(options); await connections.scanned; return connections; }
 
-  /** Which providers have a key in the environment, and where it was found (pi-ai's own lookup, per provider). */
   async _scan() {
     const signal = AbortSignal.timeout(10_000);
     await Promise.all(this.models.getProviders().map(async (provider) => {
       const auth = provider.auth.apiKey;
-      // An own endpoint resolves without a key ("none"); that is not a key found in the environment.
       if (!auth || this.isOwn(provider.id)) return;
       try {
         const found = auth.check ? await auth.check({ ctx: this.authContext, signal }) : await auth.resolve({ ctx: this.authContext, signal });
@@ -163,13 +124,6 @@ export class Connections {
     return run;
   }
 
-  // ------------------------------------------------------------- providers
-
-  /**
-   * A provider pi-ai does not know (EV_MODEL_URL with a provider/model of
-   * its own) is spoken to in the shape `api`, with a stored key or EV's old
-   * OPENCODE_API.
-   */
   ensureProvider(id) {
     if (this.models.getProvider(id)) return;
     this.models.setProvider(Object.assign(createProvider({
@@ -182,18 +136,10 @@ export class Connections {
     }), { custom: true }));
   }
 
-  // ------------------------------------------------------- own endpoints
-
-  /** Whether a provider is one of the person's own endpoints: already paid for (it runs on their machine or server). */
   isOwn(providerId) { return this.ownEndpoints.has(providerId); }
 
   endpoint(providerId) { return this.ownEndpoints.get(providerId) ?? null; }
 
-  /**
-   * Adds the person's own endpoint as a provider with one model: its address,
-   * the API shape it speaks, and the model as the server names it. Its account
-   * is saved separately, once a call through it has worked.
-   */
   addEndpoint({ name, baseUrl, api, model }) {
     const label = String(name ?? "").trim().slice(0, 60);
     const url = String(baseUrl ?? "").trim().replace(/\/+$/, "");
@@ -211,7 +157,6 @@ export class Connections {
     return endpoint;
   }
 
-  /** Forgets an endpoint (once its last account is removed). */
   removeEndpoint(providerId) {
     if (!this.ownEndpoints.delete(providerId)) return;
     this.models.deleteProvider(providerId);
@@ -223,12 +168,9 @@ export class Connections {
   _registerEndpoint(endpoint) {
     if (!endpoint?.id || !APIS[endpoint.api]) return;
     this.ownEndpoints.set(endpoint.id, endpoint);
-    // Omit maxTokens so the person's server uses its model's actual output limit.
     const record = { id: endpoint.model, name: endpoint.model, provider: endpoint.id, api: endpoint.api, baseUrl: endpoint.baseUrl, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000 };
     this.models.setProvider(Object.assign(createProvider({
       id: endpoint.id, name: endpoint.name, models: [record],
-      // A local server often needs no key; when none is given, satisfy pi-ai's required
-      // apiKey check with a placeholder and drop auth headers so nothing bogus goes on the wire.
       auth: { apiKey: { name: `${endpoint.name} key`, resolve: async ({ credential }) => credential?.key
         ? { auth: { apiKey: credential.key }, source: "stored" }
         : { auth: { apiKey: "none", headers: { Authorization: null, "x-api-key": null } }, source: "stored" } } },
@@ -236,9 +178,7 @@ export class Connections {
     }), { custom: true, own: true }));
   }
 
-  /** Every provider EV can sign in to, and how. */
   providers() {
-    // The person's own endpoints are added from their own form, not chosen from this list.
     return this.models.getProviders().filter((provider) => !this.isOwn(provider.id)).map((provider) => ({
       id: provider.id,
       name: provider.name ?? provider.id,
@@ -250,15 +190,11 @@ export class Connections {
 
   providerName(id) { return this.models.getProvider(id)?.name ?? id; }
 
-  /** Where in the environment this provider's key was found, if it was. */
   envKeys(providerId) {
     if (this.isOwn(providerId)) return [];
     if (this.envSources.has(providerId)) return [this.envSources.get(providerId)];
-    // A provider of EV's own (EV_MODEL_URL) takes EV's old key.
     return this.models.getProvider(providerId)?.custom && this.env[LEGACY_KEY] ? [LEGACY_KEY] : [];
   }
-
-  // ----------------------------------------------------------- connections
 
   _now() { return new Date().toISOString(); }
 
@@ -278,7 +214,6 @@ export class Connections {
     return this._row(this.store ? this.store.db.prepare("SELECT * FROM connections WHERE connection_id = ?").get(id) : this.rows.get(id));
   }
 
-  /** Inserts a whole row, or changes some columns of an existing one. */
   _put(row) {
     const { connection_id: id, ...fields } = row;
     if (!this.store) { this.rows.set(id, { ...this.rows.get(id), ...row }); return; }
@@ -290,7 +225,6 @@ export class Connections {
 
   _stored(providerId = null) { return this._all(providerId).filter((connection) => connection.method !== "env"); }
 
-  /** The row that carries an environment key's status, made when first needed. */
   _envConnection(providerId) {
     const names = this.envKeys(providerId);
     if (!names.length) return null;
@@ -299,24 +233,16 @@ export class Connections {
     return { ...this._get(id), source: names.join(", ") };
   }
 
-  /** A provider's connections: the stored ones, then the one from the environment. */
   connectionsOf(providerId) {
     const env = this._envConnection(providerId);
     return [...this._stored(providerId), ...(env ? [env] : [])];
   }
 
-  /** Every connection, for the settings screen. Never carries a secret. */
   list() {
     const providers = new Set([...this._stored().map((connection) => connection.provider), ...this.models.getProviders().map((provider) => provider.id)]);
     return [...providers].flatMap((providerId) => this.connectionsOf(providerId)).map((connection) => ({ ...connection, providerName: this.providerName(connection.provider), ...(this.isOwn(connection.provider) ? { endpoint: this.endpoint(connection.provider) } : {}) }));
   }
 
-  /**
-   * The connection EV uses for this provider now: the active stored one, else
-   * the one from the environment. When that one is limited or needs a sign-in
-   * and another account of the same provider is usable, that one serves
-   * instead, so a second account carries on where the first ran out.
-   */
   serving(providerId) {
     const stored = this._stored(providerId);
     const env = stored.length ? null : this._envConnection(providerId);
@@ -329,11 +255,6 @@ export class Connections {
     return connection.status === "ready" || (connection.status === "limited" && (!connection.until || Date.parse(connection.until) <= now));
   }
 
-  /**
-   * The connection a call to this provider goes through, or an error with
-   * `wait` saying what it waits for: { reason: "limited" | "needs-sign-in" |
-   * "none", provider, connectionId, until, since }.
-   */
   forCall(providerId, code) {
     this.ensureProvider(providerId);
     const connection = this.serving(providerId);
@@ -358,23 +279,19 @@ export class Connections {
     return this._get(current.id);
   }
 
-  /** The provider said this account's usage is used up. `retryAfterMs` comes from its answer, when it gave one. */
   limited(connection, retryAfterMs = null) {
     return this._setStatus(connection, { status: "limited", until: new Date(Date.now() + (retryAfterMs || LIMIT_FALLBACK_MS)).toISOString(), message: "Usage limit reached" });
   }
 
-  /** The provider stopped accepting this account's key or token. */
   needsSignIn(connection, message) {
     return this._setStatus(connection, { status: "needs-sign-in", until: null, message: String(message ?? "The provider refused the key").slice(0, 300) });
   }
 
-  /** A call through this account worked. */
   ready(connection) {
     if (connection.status === "ready") return connection;
     return this._setStatus(connection, { status: "ready" });
   }
 
-  /** Saves a stored connection and makes it the provider's active one. */
   save({ provider, method, credential, label = null }) {
     const id = `conn_${randomUUID().slice(0, 8)}`;
     this.secrets.set(id, credential);
@@ -418,19 +335,16 @@ export class Connections {
     return this._get(id);
   }
 
-  /** A stable id for this installation, which some sign-ins (ChatGPT) require. */
   deviceId() {
     if (!this.deviceIdPath) return (this._deviceId ??= randomUUID());
     if (!existsSync(this.deviceIdPath)) writeFileSync(this.deviceIdPath, randomUUID(), { mode: 0o600 });
     return readFileSync(this.deviceIdPath, "utf8").trim();
   }
 
-  /** Called whenever a connection is added, removed or changes status, so waiting work can go on. */
   onChange(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   _changed() { for (const listener of this.listeners) { try { listener(); } catch {} } }
 }
 
-/** A Retry-After header as milliseconds: seconds, or an HTTP date. */
 export function retryAfterMs(value) {
   if (!value) return 0;
   const seconds = Number(value);

@@ -1,7 +1,3 @@
-// EV's page: one ongoing conversation, kept live by a single stream of changes.
-// Each message and each piece of work is one keyed element, updated in place,
-// so whatever the person opened stays open and focus stays where it was.
-
 const $ = (id) => document.getElementById(id);
 const root = $("ev");
 const elements = {
@@ -31,9 +27,6 @@ const elements = {
   memoryValue: $("memory-value")
 };
 
-// ---------- Session and status ----------
-
-// Every API call needs the session the daemon's printed link hands out.
 let authMissing = false;
 const nativeFetch = window.fetch.bind(window);
 window.fetch = async (...args) => {
@@ -45,7 +38,7 @@ window.fetch = async (...args) => {
 const conversationId = new URLSearchParams(location.search).get("conversation") ?? "default";
 if (!/^[A-Za-z0-9._:-]{1,128}$/.test(conversationId)) location.replace("/");
 
-let connection = "connecting"; // connecting | live | lost
+let connection = "connecting";
 let statusNote = "";
 function showStatus(note) {
   if (note !== undefined) statusNote = note;
@@ -59,23 +52,18 @@ function showStatus(note) {
   elements.statusbar.hidden = !text;
 }
 
-// ---------- State ----------
-
-const messages = new Map(); // messageId -> message
-const tasks = new Map(); // taskId -> task
-const pending = new Map(); // clientMessageId -> { clientMessageId, text, createdAt, failed }
+const messages = new Map();
+const tasks = new Map();
+const pending = new Map();
 const holdCommands = new Map();
-const opened = new Set(); // taskIds whose details the person opened
+const opened = new Set();
 let thinking = false;
-// Set when a message was just accepted and its answer has not arrived yet.
 let awaiting = null;
 let earlier = false;
 let loadingEarlier = false;
 let loaded = false;
-// Threads of work: the list (from /threads), and the one in focus with what it holds.
 let threadList = null;
-let focus = null; // { threadId, name, messages: Map, sent: Set of clientMessageIds said while focused }
-// Follow new messages unless the person has scrolled up to read.
+let focus = null;
 let following = true;
 
 const PENDING_KEY = `ev.pending-messages.v1.${conversationId}`;
@@ -113,18 +101,14 @@ function upsertTasks(incoming = []) {
   for (const task of incoming) {
     if (!task?.taskId) continue;
     const known = tasks.get(task.taskId);
-    // Keep the newest version; a hold response may race the stream.
     if (!known || (task.revision ?? 0) >= (known.revision ?? 0)) tasks.set(task.taskId, { ...task, history: task.history ?? known?.history });
   }
 }
-
-// ---------- Small helpers ----------
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]);
 }
 
-// Links, bold and code from EV's words; everything else is plain text.
 function renderAnswer(value) {
   const source = String(value ?? "");
   const tokens = /\[([^\]]{1,160})\]\((https?:\/\/[^\s)"'<>]+)\)|\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
@@ -147,7 +131,6 @@ function make(tag, className, attributes = {}) {
   return node;
 }
 
-/** Sets markup only when it changed, so nothing inside is redrawn for nothing. */
 function setHtml(node, html) {
   if (node._html !== html) { node.innerHTML = html; node._html = html; }
 }
@@ -181,7 +164,6 @@ function dayLabel(iso) {
   const sameYear = date.getFullYear() === new Date().getFullYear();
   return date.toLocaleDateString(undefined, { day: "numeric", month: "long", ...(sameYear ? {} : { year: "numeric" }) });
 }
-// A time to come, written as the daemon writes it in the conversation: "12:55 AM", "tomorrow 12:55 AM", "Sat 22 Nov 12:55 AM".
 const HOUR12 = Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 === true;
 function untilLabel(iso) {
   const date = new Date(iso);
@@ -200,9 +182,6 @@ function shortWhen(iso) {
   return label === "Today" ? time : `${label}, ${time}`;
 }
 
-// ---------- Work: how a piece of work is described ----------
-
-// The six states of a piece of work, in the person's words.
 function taskLabel(status) {
   if (status === "leased" || status === "running") return "working";
   if (status === "verifying") return "in review";
@@ -230,7 +209,6 @@ function reviewSummary(verification) {
   return accepted ? ` Accepted after ${reviews.length - 1} revision round${reviews.length > 2 ? "s" : ""}.` : ` Still short of the brief after ${reviews.length} review rounds.`;
 }
 
-/** The one line under a work card's title. */
 function taskLine(task) {
   const isOpenClaw = task.capability === "openclaw-general-v1";
   const isR1 = task.capability === "r1-content-package-v1";
@@ -247,7 +225,6 @@ function taskLine(task) {
 const fileName = (file) => file.title || String(file.relativePath ?? "file").split("/").at(-1);
 const downloadLink = (file, label = fileName(file)) => `<a class="btn" href="/api/assistant/artifacts/${encodeURIComponent(file.artifactId)}" download="${escapeHtml(String(file.relativePath ?? "").split("/").at(-1) || "file")}">${ICON.file}${escapeHtml(label)}</a>`;
 
-/** What opens under a work card: the brief, the latest review, the result and its files. */
 function taskDetails(task) {
   const parts = [];
   const isOpenClaw = task.capability === "openclaw-general-v1";
@@ -294,10 +271,8 @@ function taskDetails(task) {
 
 const resting = (task) => ["completed", "held"].includes(task.status);
 
-// ---------- Drawing the conversation, one item at a time ----------
-
-const nodes = new Map(); // key -> element (messages and day dividers)
-const cards = new Map(); // taskId -> card element
+const nodes = new Map();
+const cards = new Map();
 let typing = null;
 
 const keyOf = (message) => message.clientMessageId ? `c:${message.clientMessageId}` : `m:${message.messageId}`;
@@ -307,7 +282,6 @@ const linksOf = (message) => {
   return ids;
 };
 
-/** In focus: what the thread holds, what was said into it on this page, and EV's answers to those. */
 function focusedMessages() {
   const shown = new Map(focus.messages);
   const said = new Set();
@@ -355,7 +329,6 @@ function strandEnd(key) {
   return node;
 }
 
-/** In a focused thread, each thing said in it can be taken out ("Not this thread") or put in another thread. */
 function placeControls(node, message) {
   let row = node.querySelector(".place");
   const show = focus && message.role === "user" && !message.pending && (message.threads ?? []).includes(focus.threadId);
@@ -392,7 +365,6 @@ function messageNode(message) {
     note.classList.toggle("failed", Boolean(message.failed));
     setText(note, message.pending ? message.failed ? "Not sent yet. Retrying when KenWise is reachable." : "Sending" : "");
     note.hidden = !message.pending;
-    // Typed in the pane: it went to that work's agent, not to KenWise.
     const told = node.querySelector(".to-agent");
     const work = message.toAgent ? tasks.get(message.taskId) : null;
     setText(told, message.toAgent ? `To the agent of “${work?.title ?? "this work"}”${work?.live?.queued?.includes(message.messageId) ? ` · ${queuedWait(work)}` : ""}` : "");
@@ -405,8 +377,6 @@ function messageNode(message) {
   return node;
 }
 
-// "Read as": how KenWise read the person's message for each piece of work.
-// Striking one tells KenWise, in the person's name, so the next turn corrects the brief.
 const strikeText = (reading) => `About “${tasks.get(reading.workId)?.title ?? "that work"}”: not “${reading.text}”`;
 function drawReadAs(node, message) {
   const readings = (message.replyTo ? messages.get(message.replyTo)?.readAs : null) ?? [];
@@ -418,7 +388,6 @@ function drawReadAs(node, message) {
   setHtml(box, html);
 }
 
-// Folders agents may now change because of what the person said: a fact the code shows under the reply, with a way to take it back.
 const GRANT_SCOPE = { always: "for all work", goal: "for this goal", work: "for this piece of work" };
 function drawGrants(node, message) {
   const grants = (message.replyTo ? messages.get(message.replyTo)?.grants : null) ?? [];
@@ -490,7 +459,6 @@ function cardNode(task) {
   return card;
 }
 
-/** Puts `children` into `parent` in this order, moving only what is out of place. */
 function arrange(parent, children, after = null) {
   const keep = new Set(children);
   for (const child of [...parent.children]) if (child !== after && !keep.has(child)) child.remove();
@@ -503,7 +471,6 @@ function arrange(parent, children, after = null) {
 
 function render() {
   const list = visibleMessages();
-  // A piece of work's card sits under the latest message about it.
   const home = new Map();
   for (const message of list) for (const taskId of linksOf(message)) {
     const task = tasks.get(taskId);
@@ -519,12 +486,10 @@ function render() {
   for (const message of list) {
     const day = dayKey(message.createdAt);
     if (day !== lastDay) { const divider = dayNode(day, message.createdAt); order.push(divider); used.add(`d:${day}`); lastDay = day; }
-    // Where the work changes, a marker names the thread it moved to; it opens that thread.
     if (!focus && message.role === "user" && message.threads?.length && message.threads[0] !== lastThread) {
       const strand = strandNode(keyOf(message), message.threads[0]);
       if (strand) { order.push(strand); used.add(`s:${keyOf(message)}`); }
     }
-    // A message in no thread quietly ends the marker's run above it, so it does not read as part of that work.
     if (!focus && message.role === "user" && !message.pending && !message.threads?.length && lastThread) {
       const end = strandEnd(keyOf(message));
       order.push(end); used.add(`e:${keyOf(message)}`);
@@ -534,7 +499,6 @@ function render() {
     const node = messageNode(message);
     placeControls(node, message);
     used.add(keyOf(message));
-    // Cards in the order the message names them.
     const ids = byMessage.get(keyOf(message)) ?? [];
     const named = linksOf(message);
     ids.sort((a, b) => named.indexOf(a) - named.indexOf(b));
@@ -544,7 +508,6 @@ function render() {
   for (const [key] of nodes) if (!used.has(key)) nodes.delete(key);
   for (const [taskId, card] of cards) if (!home.has(taskId)) { card.remove(); if (!tasks.has(taskId)) cards.delete(taskId); }
 
-  // EV is thinking: say so where its answer will appear.
   const busy = thinking || Boolean(awaiting) || [...pending.values()].some((item) => !item.failed);
   if (busy) {
     if (!typing) {
@@ -564,8 +527,6 @@ function render() {
 }
 
 function toBottom() { elements.stream.scrollTop = elements.stream.scrollHeight; }
-
-// ---------- Work sheet and side rail ----------
 
 function workGroups() {
   const roots = [...tasks.values()].filter((task) => !task.parentTaskId).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -602,7 +563,6 @@ function renderWork() {
   }
 }
 
-/** Scrolls to a piece of work's card, opening it if asked. */
 function showTask(taskId, { open = false } = {}) {
   closeSheets();
   if (open) opened.add(taskId);
@@ -616,22 +576,16 @@ function showTask(taskId, { open = false } = {}) {
   card.classList.add("flash");
 }
 
-// ---------- Live work: the feed, watching in place, and the pane ----------
-// Steps come from the stream as the agent finishes them; the card's "now"
-// line and the step under way come from the work's status record (live).
-
-const steps = new Map(); // taskId -> { bySeq: Map(seq -> step), earlier, loaded }
-const watching = new Set(); // taskIds whose feed is open in place
-const outputs = new Map(); // `${taskId}|${stepId}` -> text, or null while loading
-let poppedOut = null; // the one piece of work in the pane beside the chat
+const steps = new Map();
+const watching = new Set();
+const outputs = new Map();
+let poppedOut = null;
 const POP_KEY = `ev.popped.v1.${conversationId}`;
-// The work that was popped out before a reload, opened again once it is known.
 let restorePop = (() => { try { return sessionStorage.getItem(POP_KEY); } catch { return null; } })();
 const pane = { draftFiles: [], draftPath: null, draft: null, timer: null, fetchedAt: 0 };
 const EXPLORING = new Set(["read", "searched"]);
 const OPENS = new Set(["ran", "read", "searched", "web", "used"]);
 
-/** What a message to an agent is waiting for, in the person's terms. */
 function queuedWait(task) {
   if (task?.status === "held") return "waiting until you carry on";
   if (task?.live?.step?.running) return "waiting for its current step to finish, at most 2 minutes";
@@ -646,11 +600,9 @@ function stepsOf(taskId) {
 
 function takeSteps(incoming) {
   for (const step of incoming) stepsOf(step.taskId).bySeq.set(step.seq, step);
-  // A file can change through any step (a command, a script), so any step of the popped work refetches.
   if (incoming.some((step) => step.taskId === poppedOut)) refreshDrafts();
 }
 
-/** Loads a piece of work's steps (the newest page, or the page before what is loaded). */
 async function loadSteps(taskId, { older = false } = {}) {
   const entry = stepsOf(taskId);
   const first = Math.min(...entry.bySeq.keys());
@@ -675,7 +627,6 @@ function elapsed(iso) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-/** Folds a run of reads and searches into one row, the way Codex shows "Explored". */
 function feedRows(list) {
   const rows = [];
   for (const step of list) {
@@ -722,7 +673,6 @@ function routedLine(task) {
   return rest.length ? `On ${rest.join("/")} through ${provider}.` : `On ${model}.`;
 }
 
-/** The card's own live parts: Watch or Less, Pop out or Pop back in, and the feed when watched. */
 function drawLive(card, task) {
   const agent = isAgentWork(task);
   const watch = card.querySelector("[data-watch]");
@@ -774,7 +724,6 @@ function popIn() {
   if (taskId) cards.get(taskId)?.querySelector("[data-pop]")?.focus();
 }
 
-/** What the agent has made so far, refetched at most every half second while the pane is open. */
 function refreshDrafts(now = false) {
   if (!poppedOut) return;
   clearTimeout(pane.timer);
@@ -790,12 +739,11 @@ function refreshDrafts(now = false) {
       pane.draftFiles = list.files ?? [];
       if (!pane.draftFiles.some((file) => file.path === pane.draftPath)) pane.draftPath = pane.draftFiles[0]?.path ?? null;
       pane.draft = pane.draftPath ? (await fetch(`${base}?path=${encodeURIComponent(pane.draftPath)}`, { cache: "no-store" }).then((response) => response.json())).draft ?? null : null;
-    } catch { /* the pane keeps what it showed */ }
+    } catch {  }
     if (poppedOut === taskId) drawPane();
   }, wait);
 }
 
-/** What the files in the pane are: the agent's draft, a result in review, or the delivered result. */
 function draftKind(task) {
   if (task?.status === "completed") return { heading: "Delivered", badge: "" };
   if (task?.status === "verifying") return { heading: "In review", badge: `<span class="badge b-guess">Being reviewed</span>` };
@@ -810,12 +758,10 @@ function draftHtml(task) {
   return `${chooser}<div class="tile doc"><div class="card-h"><span class="doc-t">${escapeHtml(pane.draftPath ?? "")}</span>${draftKind(task).badge}</div>${body}</div>`;
 }
 
-/** The pane beside the chat: the whole feed, the draft so far, and a line to its agent. */
 function drawPane() {
   const task = poppedOut ? tasks.get(poppedOut) : null;
   if (!task) { if (poppedOut) popIn(); return; }
   setText($("pane-title"), task.title ?? "Background task");
-  // A new state (sent back, accepted, reopened) can mean new files.
   if (task.status !== pane.status) { pane.status = task.status; refreshDrafts(); }
   const state = taskState(task);
   const badge = $("pane-state");
@@ -853,7 +799,6 @@ async function toggleOutput(taskId, stepId) {
   render(); if (poppedOut === taskId) drawPane();
 }
 
-/** Sends what the person typed in the pane straight to this work's agent. */
 async function tellAgent(mode) {
   const taskId = poppedOut;
   const input = $("pane-input");
@@ -895,10 +840,7 @@ $("pane-body").addEventListener("click", (event) => {
   if (row) void toggleOutput(poppedOut, row.dataset.step);
 });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && poppedOut && !SHEETS.some((name) => root.classList.contains(name))) popIn(); });
-// A long step shows how long it has been going, so a quiet agent does not look stuck.
 setInterval(() => { if (watching.size || poppedOut) render(); }, 10_000);
-
-// ---------- The stream of changes ----------
 
 let source = null;
 let retryMs = 1_000;
@@ -924,7 +866,6 @@ function applyChange(data) {
   if (data.threadsChanged) threadsSoon();
   upsertMessages(data.messages);
   upsertTasks(data.tasks);
-  // A piece of work's status record comes whole; it replaces the one the page had.
   for (const record of data.live ?? []) {
     const task = tasks.get(record.taskId);
     if (task) tasks.set(record.taskId, { ...task, live: record });
@@ -956,7 +897,6 @@ function connect() {
   source.addEventListener("error", () => {
     connection = "lost";
     if (source.readyState === EventSource.CLOSED) {
-      // The browser gave up (EV refused or is gone): ask once why, then try again.
       void fetch(`/api/assistant/conversation?conversationId=${encodeURIComponent(conversationId)}&after=${Number.MAX_SAFE_INTEGER}`, { cache: "no-store" }).catch(() => {});
       retryTimer = setTimeout(connect, retryMs);
       retryMs = Math.min(retryMs * 2, 30_000);
@@ -975,7 +915,6 @@ async function loadEarlier() {
     const response = await fetch(`/api/assistant/conversation?conversationId=${encodeURIComponent(conversationId)}&before=${first}`, { cache: "no-store" });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
-    // Keep what the person is looking at where it is.
     const fromBottom = elements.stream.scrollHeight - elements.stream.scrollTop;
     for (const message of body.messages ?? []) if (!messages.has(message.messageId)) messages.set(message.messageId, message);
     earlier = Boolean(body.earlier);
@@ -991,8 +930,6 @@ async function loadEarlier() {
   }
 }
 
-// ---------- Sending ----------
-
 async function sendPending(item) {
   item.failed = false;
   pending.set(item.clientMessageId, item);
@@ -1006,7 +943,6 @@ async function sendPending(item) {
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
-    // Saved; EV's answer arrives through the stream.
     pending.delete(item.clientMessageId);
     persistPending();
     if (body.message?.messageId) {
@@ -1066,9 +1002,6 @@ elements.input.addEventListener("keydown", (event) => {
   }
 });
 
-// ---------- Hold ----------
-
-/** Hold (or, with type carry_on, carry on) one piece of work, replay-safe by its command id. */
 async function holdTask(taskId, retryOnConflict = true, type = "hold") {
   const task = tasks.get(taskId);
   if (!task || (type === "hold" ? resting(task) : task.status !== "held")) return;
@@ -1082,7 +1015,6 @@ async function holdTask(taskId, retryOnConflict = true, type = "hold") {
     });
     const body = await response.json().catch(() => ({}));
     if (response.status === 409 && retryOnConflict) {
-      // Someone moved it on meanwhile: read its latest revision and try once more.
       const latest = await fetch(`/api/assistant/tasks?conversationId=${encodeURIComponent(conversationId)}`, { cache: "no-store" }).then((reply) => reply.json()).catch(() => ({}));
       upsertTasks((latest.tasks ?? []).filter((item) => item.taskId === taskId));
       holdCommands.delete(taskId);
@@ -1099,14 +1031,11 @@ async function holdTask(taskId, retryOnConflict = true, type = "hold") {
   render();
 }
 
-// ---------- Clicks in the conversation ----------
-
 elements.col.addEventListener("change", (event) => {
   const select = event.target.closest("select[data-move]");
   if (select?.value) void placeItem(select.dataset.move, select.value);
 });
 
-/** Moves one item out of the focused thread (to null, or into another), then shows the thread as it now is. */
 async function placeItem(item, to) {
   if (await threadCommand("move", { item, to, ...(to === null ? { from: focus?.threadId } : {}) })) await loadFocus();
 }
@@ -1146,10 +1075,7 @@ elements.stream.addEventListener("scroll", () => {
   if (scrollTop < 120 && earlier) void loadEarlier();
 }, { passive: true });
 
-// Fonts and late layout change heights: stay at the newest message while following.
 new ResizeObserver(() => { if (following) toBottom(); }).observe(elements.col);
-
-// ---------- Sheets ----------
 
 const SHEETS = ["sheet-find", "sheet-work", "sheet-you", "sheet-settings"];
 let sheetOpener = null;
@@ -1188,8 +1114,6 @@ elements.workBody.addEventListener("click", (event) => {
   if (task?.status === "waiting") elements.input.focus({ preventScroll: true });
 });
 
-// ---------- Look ----------
-
 const LOOK_DEFAULTS = { theme: "aurora", accent: "sky", glass: "frosted", layout: "column", density: "cosy", font: "sans" };
 const LOOK_CHOICES = { theme: ["aurora", "graphite", "frost", "dawn"], accent: ["sky", "iris", "mint", "amber", "rose", "mono"], glass: ["clear", "frosted", "solid"], layout: ["column", "rail"], density: ["cosy", "compact"], font: ["sans", "serif", "mono"] };
 const look = { ...LOOK_DEFAULTS };
@@ -1198,7 +1122,6 @@ try {
   for (const [key, choices] of Object.entries(LOOK_CHOICES)) if (choices.includes(saved?.[key])) look[key] = saved[key];
 } catch {}
 
-/** A look saved by KenWise (from this or another device) wins over the one this browser remembered. */
 function takeLook(saved) {
   if (!saved || typeof saved !== "object") return;
   let changed = false;
@@ -1231,15 +1154,11 @@ $("sheet-look").addEventListener("click", (event) => {
   fetch("/api/assistant/settings/look", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ look }) }).catch(() => {});
 });
 
-// ---------- Threads of work ----------
-
 const NUMBER = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 const count = (n, word, plural = `${word}s`) => `${NUMBER[n] ?? n} ${n === 1 ? word : plural}`;
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** "Today and last Friday. One piece of work under way, one question for you" */
 function threadLine(thread) {
-  // "Today and last Friday": only the first day keeps its capital.
   const days = (thread.days ?? []).slice(0, 2).map((day, index) => { const label = dayLabel(`${day}T12:00:00`); return index && /^(Today|Yesterday|Last )/.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label; });
   const when = days.join(" and ") || "";
   const by = (statuses) => thread.work.filter((work) => statuses.includes(work.status)).length;
@@ -1299,7 +1218,6 @@ function renderBrowse() {
   ].join(""));
 }
 
-/** Shows only one thread of work (null: everything). */
 async function focusThread(threadId) {
   closeSheets({ restore: false });
   if (!threadId) {
@@ -1328,7 +1246,6 @@ async function loadFocus() {
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
     if (focus?.threadId !== threadId) return;
-    // A thread merged into another opens as what it became.
     if (body.thread.threadId !== threadId) { focus.threadId = body.thread.threadId; }
     focus.name = body.thread.name;
     setText(elements.focusTitle, body.thread.name);
@@ -1374,8 +1291,6 @@ async function threadCommand(name, body) {
   }
 }
 
-// ---------- Search ----------
-
 let searchTimer = null;
 let searchSeq = 0;
 elements.findInput.addEventListener("input", () => {
@@ -1384,7 +1299,6 @@ elements.findInput.addEventListener("input", () => {
 });
 
 const [MARK_OPEN, MARK_CLOSE] = ["\u0002", "\u0003"];
-/** An excerpt with the matched words marked; everything else is plain text. */
 function marked(excerpt) {
   return String(excerpt ?? "").split(MARK_OPEN).map((part, index) => {
     if (!index) return escapeHtml(part);
@@ -1393,7 +1307,6 @@ function marked(excerpt) {
   }).join("");
 }
 
-/** Where a hit was said, in words: "3 November, you said", "Tuesday, in the delivered result". */
 function hitWhere(hit) {
   const day = hit.atIso ? dayLabel(hit.atIso) : "";
   const what = hit.kind === "message" ? (hit.from === "person" ? "you said" : "")
@@ -1419,7 +1332,6 @@ async function runSearch() {
     if (seq !== searchSeq) return;
     if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
     const hits = body.hits ?? [];
-    // Grouped by the work they belong to, in the order the best match of each group was found.
     const groups = new Map();
     for (const hit of hits) {
       const label = hit.threads?.[0]?.name ?? (["memory", "history"].includes(hit.kind) ? "What I know about you" : "Not grouped yet");
@@ -1450,7 +1362,6 @@ async function runSearch() {
 elements.findNote.addEventListener("click", (event) => {
   if (event.target.closest("[data-everywhere]")) { focus = null; root.classList.add("focus-all"); setText(elements.focusTitle, "KenWise"); render(); void runSearch(); return; }
   if (event.target.closest("[data-ask]") && lastQuery) {
-    // Plain words found nothing: EV searches the way an agent does, trying other words and reading what it finds.
     closeSheets();
     const clientMessageId = crypto.randomUUID();
     focus?.sent.add(clientMessageId);
@@ -1459,7 +1370,6 @@ elements.findNote.addEventListener("click", (event) => {
   }
 });
 
-/** Opens the conversation at a message, loading everything between it and what is already shown. */
 async function jumpToMessage(messageId, sequence) {
   if (focus && !focusedMessages().some((message) => message.messageId === messageId)) await focusThread(null);
   if (!messages.has(messageId) && Number.isInteger(sequence) && !focus) {
@@ -1497,15 +1407,12 @@ elements.findResults.addEventListener("click", (event) => {
   if (hit) void openHit(hit.dataset);
 });
 
-// ---------- Understanding you: notes and history ----------
-
 let memoryClaims = [];
 let historyLines = [];
 let editingClaimId = null;
 let memoryFilter = "all";
 const KIND_LABELS = { fact: "About you", preference: "Preference", goal: "Goal", agreement: "How KenWise works with you", state: "Right now", lesson: "Lesson from earlier work" };
 const claimText = (claim) => typeof claim.current.value === "string" ? claim.current.value : claim.current.value?.text ?? "";
-// Heard (your words), a guess, or a guess EV came to rely on by its own judgement.
 function claimStanding(claim) {
   const current = claim.current;
   if (current.status === "candidate") return { kind: "guess", badge: "My guess", className: "b-guess" };
@@ -1538,7 +1445,6 @@ function renderMemory() {
       <p class="note memory-note" aria-live="polite"></p>
     </article>`;
   }).join("") : `<p class="note">${memoryClaims.length ? "Nothing of this kind." : "Nothing noted yet. I learn from our conversation and from finished work."}</p>`;
-  // The dated history: each line opens to the messages and work it summarises.
   elements.historyList.innerHTML = historyLines.length ? [...historyLines].reverse().map((line) => `
     <details class="hist">
       <summary><span class="when">${escapeHtml(line.label)}</span><span class="row-m"><span>${escapeHtml(line.text)}</span></span></summary>
@@ -1568,8 +1474,6 @@ async function memoryCommand(command) {
   await loadMemory();
   return body;
 }
-
-// ---------- How I understand you: the portrait, calls, ways of working, the question ----------
 
 let understanding = null;
 let openLine = null;
@@ -1744,8 +1648,6 @@ elements.memoryList.addEventListener("submit", (event) => {
   }).catch((error) => { elements.memoryStatus.textContent = error.message; });
 });
 
-// ---------- Start ----------
-
 applyLook();
 restorePending();
 try { elements.input.value = localStorage.getItem(DRAFT_KEY) ?? ""; } catch {}
@@ -1755,10 +1657,6 @@ connect();
 elements.input.focus({ preventScroll: true });
 window.addEventListener("online", () => { if (connection !== "live") connect(); void retryPending(); });
 
-// ---------- Settings: models ----------
-
-// What EV has learnt about models, from the atlas kept in the repository and
-// from this person's own work. Facts only: the choosing is EV's.
 const PERSONAL_BADGE = { said: ["You said", "b-said"], seen: ["Seen", "b-said"], relied_on: ["Relied on", ""] };
 const ATLAS_BADGE = { reported: ["Reported", "b-guess"], tested: ["Tested", ""] };
 const LIMIT_EXPLAIN = {
@@ -1769,7 +1667,6 @@ const LIMIT_EXPLAIN = {
 };
 let modelsView = null;
 
-// Files: what agents can read and change on this machine (the daemon's place.mjs).
 const SCOPE_LABEL = { always: "For all work", goal: "For one goal", work: "For one piece of work" };
 async function filesCall(path = "", { method = "GET", body } = {}) {
   const response = await fetch(`/api/assistant/files${path}`, { method, cache: "no-store", ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
@@ -1851,11 +1748,9 @@ function claimLine(claim, personal, { sources = false } = {}) {
 function renderModels(view) {
   modelsView = view;
   const cards = view.models.map((model) => {
-    // The person's own evidence first, then at most two lines from the atlas; the rest and every source on demand.
     const own = model.personal.map((claim) => claimLine(claim, true)).filter(Boolean);
     const atlas = model.atlas.filter((claim) => ATLAS_BADGE[claim.state]);
     const shown = atlas.length ? `<div class="preview">${atlas.slice(0, 2).map((claim) => claimLine(claim, false)).join("")}</div>` : "";
-    // Opened, it shows every atlas line with where it comes from, in place of the two above.
     const all = atlas.length ? `<div class="all">${atlas.map((claim) => claimLine(claim, false, { sources: true })).join("")}</div>` : "";
     const more = atlas.length ? `<button class="lnk" type="button" data-more aria-expanded="false">${atlas.length > 2 ? `${atlas.length - 2} more, and sources` : "Sources"}</button>` : "";
     const lines = [...own, shown].join("");
@@ -1883,7 +1778,6 @@ function renderLimit(limit) {
   if (document.activeElement !== $("limit-cap")) $("limit-cap").value = limit.monthlyCapUsd ?? "";
   const spent = `$${Number(limit.spentThisMonthUsd ?? 0).toFixed(2)}`;
   $("limit-spent").textContent = `${spent} spent on paid routes this month${limit.monthlyCapUsd ? ` of your $${limit.monthlyCapUsd} cap` : ""}. The cap is never crossed without your say-so.`;
-  // The say-so is offered only while an account is out of use and nothing already allows paying.
   $("limit-allow").hidden = !limit.outNow?.length || !limit.paidReady || limit.allowedNow;
   $("limit-allow").textContent = `Use paid routes until ${limit.outNow?.join(", ") || "my subscriptions"} ${limit.outNow?.length === 1 ? "is" : "are"} back`;
 }
@@ -1949,19 +1843,14 @@ $("limit-cap").addEventListener("change", (event) => {
 });
 $("limit-allow").addEventListener("click", () => void accountsAct(() => setupCall("/limit/allow", { method: "POST", body: {} })));
 
-// The person's time zone, so every time KenWise tells them is in their own time.
 try {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (timeZone) void fetch("/api/assistant/setup/time-zone", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ timeZone, hour12: HOUR12 }) }).catch(() => {});
 } catch {}
 
-// ---------- Settings: accounts ----------
-
-// The accounts KenWise reaches models through. The page never sees a key or a
-// token, only a hint. Limits and sign-ins are facts the daemon keeps.
 let setup = { providers: [], connections: [] };
-let signIn = null; // the attempt in progress: { id, tab }
-let removing = null; // the account whose Remove was pressed once
+let signIn = null;
+let removing = null;
 
 const COMMON_KEYS = ["opencode-go", "openrouter", "openai", "anthropic", "google", "deepseek", "mistral", "zai", "opencode"];
 const usableNow = (connection) => connection.status === "ready" || (connection.status === "limited" && (!connection.until || Date.parse(connection.until) <= Date.now()));
@@ -2004,7 +1893,6 @@ function renderAccounts() {
     || `<div class="row"><div class="row-m"><span class="row-s">No subscription sign-in is offered yet.</span></div></div>`;
   const select = $("key-provider");
   const chosen = select.value;
-  // The usual places first; every provider pi-ai knows after them.
   const withKey = setup.providers.filter((provider) => provider.key).sort((a, b) => a.name.localeCompare(b.name));
   const option = (provider) => `<option value="${escapeHtml(provider.id)}">${escapeHtml(provider.name)}</option>`;
   const common = COMMON_KEYS.map((id) => withKey.find((provider) => provider.id === id)).filter(Boolean);
@@ -2013,11 +1901,9 @@ function renderAccounts() {
   renderResting();
 }
 
-// What the daemon says a held message waits for (null when nothing is held). It comes with the conversation's stream.
 let heldNow = null;
 function takeHeld(value) { heldNow = value && value.reason ? value : null; renderResting(); }
 
-/** The bar under the conversation while a message is held: what it waits for, and the say-so when paying could carry on. */
 function renderResting() {
   root.classList.toggle("view-first", loadedSetup && !setup.connections.length);
   root.classList.toggle("model-waiting", Boolean(heldNow));
@@ -2069,7 +1955,6 @@ function signInView(view) {
 }
 
 async function startSignIn(provider) {
-  // A tab opened now, while the click counts, so the browser does not block it; it is sent to the sign-in page once that is known.
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
   signIn = { state: "started", tab, sent: false };
@@ -2140,7 +2025,6 @@ $("sheet-look").addEventListener("click", (event) => {
   if (rekey) { addMode("key"); $("key-provider").value = rekey; return; }
   if (use) { void accountsAct(() => setupCall(`/connections/${encodeURIComponent(use)}`, { method: "POST", body: { active: true } })); return; }
   if (remove) {
-    // Pressed twice to remove: an account signed in again costs the person a trip through the provider.
     if (removing !== remove) { removing = remove; renderAccounts(); setTimeout(() => { if (removing === remove) { removing = null; renderAccounts(); } }, 4_000); return; }
     removing = null;
     void accountsAct(() => setupCall(`/connections/${encodeURIComponent(remove)}`, { method: "DELETE" }));
@@ -2203,7 +2087,6 @@ for (const button of document.querySelectorAll("[data-first]")) button.addEventL
   settingsTab("accounts");
   addMode(button.dataset.first);
 });
-// The person's say-so: paid routes may carry on until the accounts out of use now are back (past the cap too).
 $("restbar-allow").addEventListener("click", (event) => {
   event.currentTarget.disabled = true;
   void setupCall("/limit/allow", { method: "POST", body: {} }).catch((error) => showStatus(error.message)).finally(() => { $("restbar-allow").disabled = false; });

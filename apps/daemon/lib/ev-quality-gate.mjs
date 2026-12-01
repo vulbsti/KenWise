@@ -31,8 +31,6 @@ async function observeLocalSource(source, localRoots) {
   try { path = fileURLToPath(source.url); }
   catch { return { url: source.url, state: "unavailable", reason: "invalid local file URL" }; }
   if (SENSITIVE_LOCAL_PATH.test(path)) return { url: source.url, state: "unavailable", reason: "sensitive path is not reviewable" };
-  // The path as written must sit under the root as written, and where it really
-  // leads must sit under where the root really leads (folders above may be symlinks).
   const roots = await Promise.all(localRoots.map(async (root) => ({ lexical: resolve(root), real: await realpath(root).catch(() => null) })));
   let actual;
   try { actual = await realpath(path); }
@@ -82,7 +80,6 @@ async function observeLocalSource(source, localRoots) {
   } catch { return { url: source.url, state: "unavailable", reason: "local source could not be inspected" }; }
 }
 
-// The reviewer reads files in pieces this long, so it can see all of a long one.
 const READ_PIECE = 60_000;
 const MAX_REVIEW_STEPS = 24;
 
@@ -100,12 +97,6 @@ const READ_FILE_TOOL = {
   }
 };
 
-/**
- * The reviewer's read_file: the whole of a text file inside the work under
- * review (`roots`: the agent's own folder, or the goal folder it shares),
- * in pieces. Anything outside, through a link or not, or anything that looks
- * like a secret, is refused.
- */
 export async function readWorkFile({ path, offset = 0 }, { workspacePath, roots }) {
   if (typeof path !== "string" || !path.trim() || path.includes("\0")) return "Give the path of a file in the work under review.";
   const allowed = (await Promise.all(roots.map((root) => realpath(root).catch(() => null)))).filter(Boolean);
@@ -135,22 +126,15 @@ export async function readWorkFile({ path, offset = 0 }, { workspacePath, roots 
 
 const WEB_TOOLS = new Set(["web_fetch", "web_search"]);
 
-/** Parses JSON, or returns null. */
 function json(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
-/**
- * What a web search or fetch actually returned, in a few lines. OpenClaw wraps
- * web results in an untrusted-content banner and a JSON envelope, so the raw
- * first lines say nothing about the page.
- */
 function answerTerms(answer) {
   const found = String(answer ?? "").match(/[$€£]\s?\d[\d.,]*|\b[A-Z][A-Za-z0-9+.-]{2,}(?:\s+[A-Z][A-Za-z0-9+.-]{2,})*/g) ?? [];
   return [...new Set(found.map((term) => term.toLowerCase()))].slice(0, 40);
 }
 
-/** The opening of a page, plus the sentences that mention what the answer claims. */
 function pageExcerpt(text, terms) {
   const flat = text.replace(/\s+/g, " ").trim();
   const sentences = flat.split(/(?<=[.!?])\s+/);
@@ -180,13 +164,11 @@ function webExcerpt(output, terms = []) {
   return pageExcerpt(body, terms).filter(Boolean);
 }
 
-/** A tool call as the agent made it; OpenClaw may wrap tools found through tool_search in `tool_call`. */
 function unwrapCall(part) {
   const wrapped = part.name === "tool_call" ? /(?:^|:)([a-z_]+)$/.exec(String(part.arguments?.id ?? ""))?.[1] : null;
   return wrapped ? { name: wrapped, arguments: part.arguments?.args ?? {} } : { name: part.name, arguments: part.arguments ?? {} };
 }
 
-/** Completed commands and web fetches/searches from the agent's own transcript events (newest 20). */
 function observeExecution(sessionEvents = [], answer = "") {
   const terms = answerTerms(answer);
   const calls = new Map();
@@ -295,11 +277,6 @@ function list(value, max = 8, itemMax = 600) {
   return (Array.isArray(value) ? value : []).filter((item) => typeof item === "string" && item.trim()).slice(0, max).map((item) => item.trim().slice(0, itemMax));
 }
 
-/**
- * Normalizes the reviewer's answer. "accept" means the result is what this
- * person asked for at the quality they expect; "revise" comes with what is
- * missing and concrete feedback the agent can act on.
- */
 export function normalizeReview(value) {
   if (!value || typeof value !== "object") throw Object.assign(new Error("Quality review returned an invalid verdict"), { code: "QUALITY_REVIEW_UNAVAILABLE" });
   const verdict = value.verdict === "accept" || value.verdict === "revise" ? value.verdict
@@ -319,7 +296,6 @@ export function normalizeReview(value) {
     criteria,
     missing,
     feedback,
-    // Kept for callers that read the older material-issue shape.
     issues: verdict === "accept" ? [] : [...new Set([...missing, ...feedback])].slice(0, 8),
     caveats: list(value.caveats, 6, 500),
     summary: String(value.summary ?? "").slice(0, 400),
@@ -329,13 +305,6 @@ export function normalizeReview(value) {
   };
 }
 
-/**
- * EV's quality review. It judges the agent's result against the mediator's
- * brief: did it deliver what the person most likely wanted, does it meet each
- * success criterion, and is it at the quality this person expects. Host
- * observations (fetched sources, local files, executed commands, missing
- * files) are evidence for the reviewer, not pass/fail rules of their own.
- */
 export async function reviewOpenClawReport({
   taskId, request, report, brief = null, round = 1, previousReviews = [], hostNotes = [], personal = "", delivered = null,
   apiKey, fetchImpl = fetch, localRoots = [], sessionEvents = [], workspacePath = null, spec = null
@@ -372,7 +341,6 @@ export async function reviewOpenClawReport({
     `Independent source observations:\n${JSON.stringify(sources)}`,
     `Execution observations:\n${JSON.stringify(execution)}`
   ].filter(Boolean).join("\n\n");
-  // A small tool loop: the reviewer opens the files it needs, then answers.
   const roots = localRoots.length ? localRoots : workspacePath ? [workspacePath] : [];
   const context = { systemPrompt: SKILL, messages: [userMessage(instruction)], ...(roots.length ? { tools: [READ_FILE_TOOL] } : {}) };
   let verdict;

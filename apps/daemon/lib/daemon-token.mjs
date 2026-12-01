@@ -3,13 +3,6 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateFileSync } from "./file-permissions.mjs";
 
-/**
- * A per-start secret that every API call must carry, so another local
- * process (or an agent with curl) cannot read the person's data or write
- * memory as them. The browser gets it once, from the link the daemon prints,
- * and keeps it in a strict same-site cookie; local tools send it as a bearer
- * token, read from <data>/api-token. EV_API_TOKEN pins it (tests, QA).
- */
 export const COOKIE = "ev_session";
 
 export function createDaemonToken({ dataRoot, env = process.env }) {
@@ -35,13 +28,11 @@ function cookieValue(header, name) {
   return null;
 }
 
-/** True when the request carries the token as a bearer header or as the session cookie. */
 export function carriesToken(request, token) {
   const bearer = /^Bearer\s+(\S+)$/i.exec(String(request.headers.authorization ?? ""))?.[1];
   return same(token, bearer) || same(token, cookieValue(request.headers.cookie, COOKIE));
 }
 
-/** Set-Cookie header value for a browser that opened the printed link. */
 export function sessionCookie(token) {
   return `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`;
 }

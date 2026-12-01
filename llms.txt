@@ -1,18 +1,20 @@
 # KenWise
 
-> KenWise is an open-source, local-first personal AI assistant built to understand the person, not just answer prompts. It reads every message with an evolving understanding of who you are and what you're in the middle of, so vague requests ("the usual") work; it keeps everything in one place organised by the work it belongs to; it has context across all your conversations, results and imported Claude Code sessions without context bloat, by searching instead of stuffing prompts; and its memory grows like a human assistant's understanding (said versus guessed, reasons, history, forgetting) rather than a list of facts. OpenClaw agents in docker do the work, and a reviewer sends it back until it matches what you meant. It runs as a local daemon on macOS and Linux with Node.js 22.19+, stored in one SQLite file with full-text search. It was called EV during development; code and settings (`EV_*`) still use that name.
+> KenWise is an open-source personal chief-of-staff ("second you") that understands how you think, decide, and judge quality—and manages a workforce of persistent specialized agents (OpenClaw) and external cloud bots (e.g., Grok Bots via remote MCP + A2A/API directives). It is architected as a decoupled headless Engine (running on a personal PC, home server, or 24/7 cloud VM with first-class paired local PC execution nodes), a two-plane memory system (git-versioned progressive-disclosure Active Memory `.md` files + PostgreSQL/PGlite Deep Archive indexed with `EmbeddingGemma 2`), an Electron desktop app, and Pure Native iOS (SwiftUI) and Android (Jetpack Compose) companion apps kept in zero-drift sync via generated protocol schemas.
 
-## Docs
+## Architecture & Docs
 
-- [README](README.md): what it is, status, install, how it works
-- [Configuration](docs/configuration.md): every setting, what it keeps and where, importing Claude Code sessions
-- [How a message becomes work](docs/assistant/OPENCLAW_POC.md): the inbox, tools, work states, review loop
-- [Memory](docs/assistant/MEMORY_TYPES.md): memory kinds, said versus guessed, history, forgetting
-- [Behaviours](verify/BEHAVIOURS.md): what it is meant to do, checked by `npm run verify`
-- [Roadmap](docs/ROADMAP.md)
+- [README](README.md): overview, current status, quick start
+- [Vision & Roadmap](docs/VISION.md): locked north-star direction and phased execution plan
+- [01 — Memory & Storage](docs/architecture/01-memory-and-storage.md): two-plane memory (Active `.md` + Postgres/PGlite Deep Archive with `EmbeddingGemma 2` and fast reasoning filter)
+- [02 — Agents & Control](docs/architecture/02-agents-and-control.md): Agent Registry, persistent OpenClaw specialists, Reverse MCP + directive control for external bots
+- [03 — Engine, Nodes & Clients](docs/architecture/03-engine-nodes-and-clients.md): headless Engine, paired local PC Execution Node, zero-drift schema codegen, Electron desktop & Pure Native mobile
+- [04 — Lifecycle TLA+ Spec](docs/architecture/04-lifecycle.tla): formal safety invariants for specialist evolutions, paired node handoffs, and Tier 1 approval cards
+- [Configuration](docs/configuration.md): runtime environment variables, places, accounts, and data layout
 
-## Contributing
+## Contributing & Verification
 
-- [AGENTS.md](AGENTS.md): rules and invariants for coding agents working on this repo
+- [AGENTS.md](AGENTS.md): engineering guide for AI coding agents
+- [verify/BEHAVIOURS.md](verify/BEHAVIOURS.md): end-to-end behaviour checks (`npm run verify`)
 - [CONTRIBUTING.md](CONTRIBUTING.md)
 - [SECURITY.md](SECURITY.md)

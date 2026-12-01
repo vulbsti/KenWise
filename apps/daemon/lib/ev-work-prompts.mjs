@@ -1,24 +1,10 @@
 import { readFileSync } from "node:fs";
 
-/**
- * What EV tells the agent doing a piece of work. EV writes the brief itself
- * when it starts the work (`start_work`); the agent organises its own job and
- * keeps one session from the first prompt to the accepted result, so every
- * later prompt here is sent into that same session.
- */
-
 const SKILL = readFileSync(new URL("../skills/worker.md", import.meta.url), "utf8").trim();
 const text = (value, max = 6_000) => typeof value === "string" ? value.trim().slice(0, max) : "";
 
 export const DEFAULT_TASK_TOKEN_BUDGET = Number(process.env.EV_AGENT_TOKEN_BUDGET ?? 3_000_000);
 
-/**
- * The brief a piece of work is done to and reviewed against: EV's own brief,
- * and whatever the person said about the work later (`updates`, which
- * override the brief where they differ). What the person literally wrote is
- * in the conversation in CONTEXT.md; when one message held several asks, EV
- * gave each piece of work only its own.
- */
 export function workBrief(metadata = {}, updates = []) {
   return {
     goal: text(metadata.sourceRequest) || "Carry out the request.",
@@ -50,10 +36,6 @@ export function executionPrompt({ request, brief, sharedPath = null, files = nul
   ].join("\n\n");
 }
 
-/**
- * Sent to the same agent session after a review round asks for changes. The
- * agent keeps its context and files, so it revises rather than starts over.
- */
 export function revisionPrompt({ request, brief, review, round, sharedPath = null, formatOnly = false }) {
   return [
     formatOnly
@@ -71,11 +53,6 @@ export function revisionPrompt({ request, brief, review, round, sharedPath = nul
   ].filter(Boolean).join("\n\n");
 }
 
-/**
- * Sent to the same agent session to carry on: after it waited for input,
- * when the person said something about the work while it was running, or
- * when they came back to it (`cameBack`) after it was held or delivered.
- */
 export function continuationPrompt({ request, brief, answers = [], instructions = [], cameBack = null, files = null }) {
   const listed = (items) => items.map((item) => `- ${item}`).join("\n");
   return [
@@ -91,11 +68,6 @@ export function continuationPrompt({ request, brief, answers = [], instructions 
   ].filter(Boolean).join("\n\n");
 }
 
-/**
- * Sent in the same session after EV stopped the agent so that what the
- * person just said reaches it (steering). `cut` says the step it was in the
- * middle of was cut short.
- */
 export function steeredPrompt({ request, brief, instructions = [], cut = false }) {
   return [
     cut
@@ -105,7 +77,6 @@ export function steeredPrompt({ request, brief, instructions = [], cut = false }
   ].join("\n\n");
 }
 
-/** Sent once, in the same session, when an agent is stopped at its budget. */
 export function wrapUpPrompt({ request, brief }) {
   return [
     "You have used the budget for this task, so stop working now and make no more tool calls.",

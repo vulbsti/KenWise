@@ -6,35 +6,24 @@ import { join } from "node:path";
 import { currentFallbackModel, currentRoutes, modelSettings } from "./ev-model.mjs";
 import { FORWARDER } from "./model-relay.mjs";
 import { ensurePrivateDirectorySync } from "./file-permissions.mjs";
-import { publicUsage } from "./pi-worker-adapter.mjs";
 import { readTranscript } from "./openclaw-transcript.mjs";
-import { TailBuffer, addCallUsage, emptyUsage, exceededBudget, writeDiagnosticsLog } from "./worker-usage.mjs";
+import { TailBuffer, addCallUsage, emptyUsage, exceededBudget, publicUsage, writeDiagnosticsLog } from "./worker-usage.mjs";
 import { containerCli, containerProblem, isPodman, mountArgs } from "./place.mjs";
 
-// docker, or podman (EV_CONTAINER_CLI, else whichever is installed).
 let cli = null;
 const containers = () => (cli ??= containerCli());
 
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
-// OpenClaw has a clock of its own per turn (600 s unless told otherwise). EV
-// watches progress instead (stallMs), so that clock is set out of the way.
 const OPENCLAW_TURN_SECONDS = 7 * 24 * 60 * 60;
-// Each piece of work runs on the model EV chose for it (model-guide.mjs).
-// Without a choice, agents use the model EV_MODEL names (its API shape and
-// base URL come from the same record as EV's own calls); EV_OPENCLAW_MODEL
-// picks a different one.
 export const workerModel = () => modelSettings(process.env, process.env.EV_OPENCLAW_MODEL || undefined);
-// Inside a container the relay is reached on this port, forwarded to its socket file.
 const RELAY_PORT_IN_CONTAINER = 4319;
 
-/** What an agent's model waits for (every route limited, a sign-in, no account), or null when a route is usable. */
 export function workerAccountWait(model = null, taskId = null) {
   const explicit = Boolean(model);
   const target = model ?? workerModel();
   const options = { sameApi: true, subject: taskId ? `work:${taskId}` : null };
   try { currentRoutes().pick(target, "AGENT_MODEL_UNAVAILABLE", options); return null; }
   catch (error) {
-    // With no explicit model and no account for the default, agents use a reachable fallback model.
     if (error.wait?.reason === "none" && !explicit && !process.env.EV_OPENCLAW_MODEL && !process.env.EV_MODEL) {
       const other = currentFallbackModel();
       if (other && `${other.provider}/${other.id}` !== `${target.provider}/${target.id}`) {
@@ -46,10 +35,6 @@ export function workerAccountWait(model = null, taskId = null) {
   }
 }
 
-// Key-free web search. The ev-openclaw image bakes the DuckDuckGo plugin in;
-// on the host, EV_OPENCLAW_SEARCH_PLUGIN names an npm-installed copy
-// (npm i --prefix <dir> @openclaw/duckduckgo-plugin, then
-// <dir>/node_modules/@openclaw/duckduckgo-plugin).
 const IMAGE_SEARCH_PLUGIN = "/usr/local/lib/node_modules/@openclaw/duckduckgo-plugin";
 export function searchPluginPath(sandbox, env = process.env) {
   if (sandbox) return IMAGE_SEARCH_PLUGIN;
@@ -62,27 +47,17 @@ function stableSessionHeader(taskId) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-/**
- * relay: { baseUrl, token } from EV's model relay. The agent's key is the
- * task token; the relay swaps in the real one, so no key is in the config.
- */
 export function openClawTaskConfig({ taskId, workspacePath, searchPlugin = null, relay, model = workerModel() }) {
   const primary = `${model.provider}/${model.id}`;
   const port = 24000 + (createHash("sha256").update(`browser:${taskId}`).digest().readUInt16BE(0) % 18000);
   return {
     gateway: { port },
     browser: { enabled: true, headless: true, noSandbox: true },
-    // EV owns child tasks and their lifecycle; nested OpenClaw sessions would
-    // bypass the manager's worker limit, holds, and durable task state.
     tools: { deny: ["sessions_spawn"], ...(searchPlugin ? { web: { search: { provider: "duckduckgo" } } } : {}) },
-    // A plugin loaded by path has no install record; allow names it as trusted.
     ...(searchPlugin ? { plugins: { load: { paths: [searchPlugin] }, entries: { duckduckgo: { enabled: true } }, allow: ["duckduckgo"] } } : {}),
     agents: {
       defaults: {
         workspace: workspacePath,
-        // Long tool loops stay affordable: old, large tool results are trimmed
-        // and then cleared (the last three turns are kept whole), and context
-        // is checked before each model call inside a turn.
         contextPruning: { mode: "cache-ttl", ttl: "5m" },
         compaction: { midTurnPrecheck: { enabled: true } },
         model: { primary }
@@ -122,7 +97,6 @@ export function parseOpenClawOutput(stdout, model = workerModel()) {
   return { status: "completed", text, usage: actual.usage ?? null, events: [] };
 }
 
-/** The agent's last finished answer among these transcript events, if any. */
 function completedResult(events, model) {
   for (const event of [...events].reverse()) {
     const message = event?.message;
@@ -134,11 +108,6 @@ function completedResult(events, model) {
   return null;
 }
 
-/**
- * Reads transcript events written since the last call and adds their
- * per-call usage. OpenClaw records the transcript as it works, so this gives
- * live spend without waiting for the process to exit.
- */
 function accumulateUsage(events, state) {
   for (const event of events) {
     const message = event?.message;
@@ -150,19 +119,9 @@ function accumulateUsage(events, state) {
   }
 }
 
-/**
- * The command that runs one OpenClaw turn. With a sandbox it runs inside a
- * container of its own, under CPU, memory and process caps, as the person's
- * own user (so files it writes stay theirs) and never as root on the host.
- * It can always write its goal's folder, its own home, and nothing else of
- * the machine except what `files` makes writable; `files` (place.mjs
- * containerFiles) also shows the person's files read-only and hides secrets.
- * Paths are mounted at the same absolute location, so prompts stay valid.
- */
 export function openClawCommand({ executable, args, sandbox, workspacePath, sessionDir, homeDir, runId, taskId, relaySocket = null, files = null, cli = containers(), containerName = `ev-openclaw-${runId.slice(0, 12)}` }) {
   if (!sandbox) return { command: executable, args };
   const own = [...new Set([sandbox.mountRoot, homeDir])].flatMap((path) => ["-v", `${path}:${path}`]);
-  // The relay's socket, and a forwarder that makes it a loopback port inside (see model-relay.mjs).
   const forwarder = join(sessionDir, "relay-forward.mjs");
   const relay = relaySocket ? ["-v", `${relaySocket}:${relaySocket}`] : [];
   const command = relaySocket
@@ -182,7 +141,6 @@ export function openClawCommand({ executable, args, sandbox, workspacePath, sess
   };
 }
 
-/** Removes containers left by an earlier run of this task (a crash or restart). */
 export function removeTaskContainers(taskId) {
   return new Promise((resolve) => {
     const list = spawn(containers(), ["ps", "-aq", "--filter", `label=ev.task=${taskId}`], { stdio: ["ignore", "pipe", "ignore"] });
@@ -198,10 +156,7 @@ export function removeTaskContainers(taskId) {
 }
 
 function terminate(run, signal = "SIGTERM") {
-  // A finished run leaves containers alone: the task's next run (a wrap-up
-  // or revision) may already have started under the same label.
   if (!run.child || run.child.exitCode !== null || run.child.signalCode !== null) return;
-  // Signals reach the docker client, not necessarily the container.
   if (run.sandboxed && signal === "SIGKILL") spawn(containers(), ["rm", "-f", run.containerName], { stdio: "ignore" }).on("error", () => {});
   try {
     if (process.platform !== "win32" && run.child.pid) process.kill(-run.child.pid, signal);
@@ -209,7 +164,6 @@ function terminate(run, signal = "SIGTERM") {
   } catch {}
 }
 
-/** The command line of a live process, or null when there is none. */
 function commandLine(pid) {
   try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " "); } catch {}
   try { return execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
@@ -217,11 +171,6 @@ function commandLine(pid) {
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
 
-/**
- * Stops what a run left behind when EV died under it: its process group (only
- * if that pid still belongs to this work's agent, since a pid can be reused)
- * and its container. Resolves once the process is gone.
- */
 export async function stopLeftoverRun({ taskId, pid, container }) {
   if (container) await new Promise((resolve) => spawn(containers(), ["rm", "-f", container], { stdio: "ignore" }).on("close", resolve).on("error", resolve));
   if (!pid || !commandLine(pid)?.includes(taskId)) return;
@@ -239,11 +188,6 @@ function workerEnvironment(configPath, homeDir) {
 }
 
 export class OpenClawWorkerAdapter {
-  /**
-   * stallMs is the watchdog: an agent whose session shows nothing new for
-   * that long is stopped and reported as stalled. One that keeps making
-   * progress is never stopped for taking long.
-   */
   constructor({ taskId, workspacePath, sessionDir, homeDir, stallMs = 600_000, executable = "openclaw", sandbox = null, relay = null, model = workerModel() }) {
     this.taskId = taskId;
     this.model = model;
@@ -256,10 +200,6 @@ export class OpenClawWorkerAdapter {
     this.executable = executable;
   }
 
-  /**
-   * onEvents receives this turn's new transcript events as they are read
-   * (about once a second), for the live steps. It must not throw or block.
-   */
   async start({ runId, prompt, reuseCompleted = true, budget = null, onUsage = null, onProgress = null, onEvents = null }) {
     const transcript = (afterSeq) => readTranscript({ homeDir: this.homeDir, sessionId: this.taskId, afterSeq });
     const earlier = transcript(0);
@@ -268,17 +208,14 @@ export class OpenClawWorkerAdapter {
       if (prior?.status === "completed") return { runId, completion: Promise.resolve(prior) };
     }
     if (!this.relay) return { runId, completion: Promise.resolve({ status: "failed", code: "MODEL_RELAY_MISSING", message: "EV's model relay is not running, so the agent cannot reach a model" }) };
-    // What it sees of the machine is read now, so a grant made since the last turn applies.
     const files = this.sandbox?.files?.() ?? null;
     if (this.sandbox) {
-      // No container runtime, or a path that cannot be mounted safely: the run does not start, and says why.
       const problem = await containerProblem(containers(), this.sandbox.image);
       if (problem) return { runId, completion: Promise.resolve({ status: "failed", code: "CONTAINER_RUNTIME_MISSING", message: problem }) };
       try { mountArgs(files ?? {}, containers()); }
       catch (error) { return { runId, completion: Promise.resolve({ status: "failed", code: error.code ?? "UNSAFE_PATH", message: error.message }) }; }
     }
     ensurePrivateDirectorySync(this.sessionDir);
-    // Valid for this run only; revoked when it ends.
     const grant = await this.relay.grant({ taskId: this.taskId, model: this.model, socket: Boolean(this.sandbox) });
     const configPath = join(this.sessionDir, "openclaw-task-config.json");
     const relay = { token: grant.token, baseUrl: grant.socket ? `http://127.0.0.1:${RELAY_PORT_IN_CONTAINER}/relay` : grant.baseUrl };
@@ -286,7 +223,6 @@ export class OpenClawWorkerAdapter {
     if (grant.socket) await writeFile(join(this.sessionDir, "relay-forward.mjs"), FORWARDER, { mode: 0o600 });
     ensurePrivateDirectorySync(this.homeDir);
     if (this.sandbox) await removeTaskContainers(this.taskId);
-    // Each start gets its own container name: runs of one task can share a run id.
     const containerName = `ev-openclaw-${runId.slice(0, 12)}-${randomBytes(3).toString("hex")}`;
     const { command, args } = openClawCommand({
       containerName, executable: this.executable, sandbox: this.sandbox, workspacePath: this.workspacePath, sessionDir: this.sessionDir, homeDir: this.homeDir, runId, taskId: this.taskId, relaySocket: grant.socket,
@@ -300,8 +236,6 @@ export class OpenClawWorkerAdapter {
       detached: process.platform !== "win32"
     });
     const run = { runId, child, stopped: false, budgetExceeded: null, taskId: this.taskId, sandboxed: Boolean(this.sandbox), containerName };
-    // The final answer is normally read from the session file; stdout is only a
-    // fallback envelope. If it overflows, say so instead of failing to parse it.
     let stdout = "";
     let stdoutOverflow = false;
     child.stdout.on("data", (chunk) => {
@@ -310,8 +244,6 @@ export class OpenClawWorkerAdapter {
     });
     const stderr = new TailBuffer();
     child.stderr.on("data", (chunk) => stderr.push(chunk));
-    // Only this turn's events count: usage, and the answer it finished with.
-    // Anything new in the session is a sign of progress.
     const live = { seq: earlier.lastSeq, usage: emptyUsage(), lastText: null, events: [], progressAt: Date.now() };
     const readNew = () => {
       const { events, lastSeq } = transcript(live.seq);
@@ -321,7 +253,7 @@ export class OpenClawWorkerAdapter {
       if (events.length) {
         live.progressAt = Date.now();
         onProgress?.();
-        try { onEvents?.(events); } catch { /* the live view never stops the agent */ }
+        try { onEvents?.(events); } catch {  }
       }
     };
     run.completion = new Promise((resolve) => {
@@ -378,7 +310,6 @@ export class OpenClawWorkerAdapter {
     return run;
   }
 
-  /** Stops the run. With steer, it ends as "steered": the same session is resumed at once with what the person said. */
   async stop(run, { steer = false } = {}) {
     run.stopped = true;
     run.steered = steer;

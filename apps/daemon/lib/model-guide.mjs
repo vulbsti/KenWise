@@ -5,34 +5,11 @@ import { modelFor, modelSettings } from "./ev-model.mjs";
 import { PLAN_PROVIDERS, modelKey } from "./model-routes.mjs";
 import { workerModel } from "./openclaw-worker-adapter.mjs";
 
-/**
- * The model guide: what EV reads when it chooses the model for a piece of
- * work. This is the half of the router that is judgement; which account
- * reaches the chosen model is code (model-routes.mjs).
- *
- * The guide covers the models the person can reach. For each it gives what
- * the catalogue says (price, context), how fast it has been for them, the
- * central atlas's claims (knowledge/models/, shipped with KenWise), each
- * marked with how it is known, and what the person's own work and words
- * show (model-learning.mjs: seen, relied on, said). Where the person's own
- * evidence and the atlas disagree, theirs wins for them; the guide shows both
- * and EV weighs them. Models in their subscriptions that nothing is known
- * about are named in one line, so EV can still try them.
- *
- * EV names a first and a second choice with one line of reason each
- * (start_work's `model`). The choice and its reasons are saved with the
- * work. The agent runs on the first choice while a route to it is usable,
- * else on the second. The reviewer uses its own model, or the work's other
- * choice when its own is the one that did the work: a second opinion catches
- * more than a model grading itself.
- */
-
 export const ATLAS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../knowledge/models");
 const CLAIM = /^-\s+(.+?)\s*\[(reported|tested|dropped|past)(?::\s*([^\]]*))?\]\s*$/;
 const STATES = { reported: "reported, not checked", tested: "tested centrally" };
 const PERSONAL = { said: "the person said so", seen: "seen in their own work, few cases", relied_on: "relied on in their own work" };
 
-/** The atlas: one entry per file, { name, keys, updated, claims: [{ text, state, source }] }. */
 export function loadAtlas(dir = ATLAS_DIR) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((file) => file.endsWith(".md") && file !== "README.md").flatMap((file) => {
@@ -57,14 +34,8 @@ export class ModelGuide {
     this.env = env;
   }
 
-  /** The default model for agents, as a record, or null when it cannot be named. */
   _default() { try { return workerModel(); } catch { return null; } }
 
-  /**
-   * A model to think with when the default has no account: from the person's
-   * own endpoints and subscriptions first, then any account; a model the atlas
-   * knows before one it does not, then the cheapest.
-   */
   fallback() {
     const known = new Set(this.atlas.flatMap((entry) => entry.keys ?? []));
     const providers = [...new Set(this.connections.list().filter((connection) => this.connections.usable(connection)).map((connection) => connection.provider))];
@@ -77,21 +48,14 @@ export class ModelGuide {
     return null;
   }
 
-  /** The model KenWise itself thinks with when no account reaches the default (and none is set), else null. */
   thinking() {
     const fallback = this._default();
     if (this.env.EV_MODEL || (fallback && this.routes.routes(fallback).length)) return null;
     return this.fallback();
   }
 
-  /** Whether this provider's account is a subscription (quota already paid for), not pay per token. */
   _plan(providerId) { return PLAN_PROVIDERS.has(providerId) || this.connections.isOwn?.(providerId) || this.connections.serving(providerId)?.method === "oauth"; }
 
-  /**
-   * A catalogue record for one of these model keys at a provider the person
-   * is connected to: a subscription first, then the default's provider, then
-   * the cheapest.
-   */
   _reachable(keys, prefer = null) {
     const wanted = new Set([].concat(keys));
     const found = this.connections.models.getProviders()
@@ -101,12 +65,6 @@ export class ModelGuide {
     return found.sort((a, b) => (this._plan(b.provider) - this._plan(a.provider)) || ((b.provider === prefer) - (a.provider === prefer)) || (price(a) - price(b)))[0] ?? null;
   }
 
-  /**
-   * Which models EV may choose from. EV_MODELS (a comma list, such as
-   * "claude-haiku-5-5, muse-spark-1-3-contributor") keeps EV to those; a
-   * model the person switched off (setting models_off) is never offered. A
-   * model left out is not shown to EV and cannot be named.
-   */
   allowed(record) {
     const key = modelKey(record.id);
     const only = String(this.env.EV_MODELS ?? "").split(",").map((name) => modelKey(name.trim())).filter(Boolean);
@@ -114,10 +72,8 @@ export class ModelGuide {
     return !this.off().includes(key);
   }
 
-  /** Models the person switched off, by key. */
   off() { return [].concat(this.store?.setting?.("models_off") ?? []); }
 
-  /** Switches a model off ("don't use this model") or back on. */
   setOff(name, off) {
     const key = modelKey(name);
     if (!key) throw Object.assign(new Error("Name the model"), { statusCode: 400, code: "MODEL_MISSING" });
@@ -127,12 +83,6 @@ export class ModelGuide {
     return { off: next };
   }
 
-  /**
-   * Every model the person can reach that the guide knows something about:
-   * the atlas's models, the default model, and any model their own work or
-   * notes speak of. { key, name, spec, record, claims (atlas), personal,
-   * speed }.
-   */
   entries() {
     const fallback = this._default();
     const seen = new Set();
@@ -148,7 +98,6 @@ export class ModelGuide {
       });
     };
     if (fallback && this.routes.routes(fallback).length) add(fallback, this.atlas.find((entry) => entry.keys.includes(modelKey(fallback.id))));
-    // The person's own endpoints are always shown, known or not: they run on their own server.
     for (const connection of this.connections.list()) {
       if (!this.connections.isOwn?.(connection.provider) || !this.connections.usable(connection)) continue;
       for (const record of this.connections.models.getModels(connection.provider)) add(record, this.atlas.find((entry) => entry.keys.includes(modelKey(record.id))));
@@ -166,7 +115,6 @@ export class ModelGuide {
     return out;
   }
 
-  /** Models inside the person's subscriptions that the guide knows nothing about yet: { key, spec, name }. */
   unknown() {
     const listed = new Set(this.entries().map((entry) => entry.key));
     const found = new Map();
@@ -180,7 +128,6 @@ export class ModelGuide {
     return [...found.values()];
   }
 
-  /** The guide as EV reads it: a few lines per model. */
   text() {
     const entries = this.entries();
     if (!entries.length) return "";
@@ -210,7 +157,6 @@ export class ModelGuide {
     ].join("\n");
   }
 
-  /** A model EV named: "provider/id", an id, or a name from the guide. The record, or null when the person cannot reach it or it is not allowed. */
   resolve(name) {
     const wanted = String(name ?? "").trim();
     if (!wanted) return null;
@@ -224,12 +170,8 @@ export class ModelGuide {
     return record && this.allowed(record) ? record : null;
   }
 
-  // -------------------------------------------------------- for the work
-
-  /** EV's choice saved with a piece of work, or null. */
   choice(task) { return task?.input?.metadata?.model ?? null; }
 
-  /** The model a piece of work's agent runs on: EV's first choice while a route to it is usable, else its second. */
   forWork(task) {
     const choice = this.choice(task);
     const records = [choice?.first, choice?.second].filter(Boolean).flatMap((pick) => { try { return [modelSettings(this.env, pick.spec)]; } catch { return []; } });
@@ -245,7 +187,6 @@ export class ModelGuide {
     return fallback ?? workerModel();
   }
 
-  /** The reviewer's model: its own, unless that is the one that did the work and EV named another. Null means its own. */
   forReview(task, worked) {
     const own = modelFor("quality-gate", this.env);
     if (!worked || modelKey(own) !== modelKey(worked.id)) return null;

@@ -4,32 +4,6 @@ import { callModel, parseModelJson, sessionHeader } from "./ev-model.mjs";
 import { modelKey } from "./model-routes.mjs";
 import { every } from "./threads.mjs";
 
-/**
- * The personal layer of the model guide: what this person's own work shows
- * about each model, learnt once a week on top of the central atlas.
- *
- * Evidence is what already happened: which model each finished piece of work
- * ran on, EV's reason for choosing it, how many review rounds it took,
- * whether the person reopened it, its cost and time (model_calls, the work and
- * its events). Notes the person writes about models count too, as their own
- * words. Once a week (EV_MODEL_GUIDE_EVERY, default 7d), and only when there
- * is something new, one model call reads that evidence next to the atlas and
- * the current claims, and says what to add, change or retire. It runs no
- * tests and spends no quota beyond that one call.
- *
- * Whether evidence is enough to rely on is the analysis's judgement
- * (apps/daemon/skills/model-guide.md), saved with one line of why the person
- * can read. Code owns only the fact that a claim rests on pieces of work that
- * exist. Every change is saved with what it replaced, so each can be undone
- * on its own, and new atlas claims that arrive with an update are listed once
- * as a change.
- *
- * Claims hold what was learnt about models, never the content of the work.
- * Notes are the person's own words, so forget reaches them (`erase`): the
- * note, and every trace of it in the list of changes. A claim whose work no
- * longer exists is erased at the next run, since its words may name it.
- */
-
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS model_claims (
   claim_id TEXT PRIMARY KEY,
@@ -52,12 +26,10 @@ CREATE TABLE IF NOT EXISTS model_guide_changes (
 );
 `;
 const WEEK = 7 * 24 * 60 * 60 * 1000;
-// How far back the analysis looks.
 const EVIDENCE_WEEKS = 12;
 const parse = (value, fallback) => { try { return JSON.parse(value) ?? fallback; } catch { return fallback; } };
 const clip = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
-// How the analysis judges: a written skill, improved over time like the grouper's and the portrait writer's.
 const SKILL = readFileSync(new URL("../skills/model-guide.md", import.meta.url), "utf8");
 
 export class ModelLearning {
@@ -74,17 +46,13 @@ export class ModelLearning {
     guide.personal = this;
   }
 
-  // ---------------------------------------------------------------- claims
-
   _row(row) { return row && { id: row.claim_id, model: row.model_key, text: row.text, state: row.state, why: row.why, evidence: parse(row.evidence_json, []), since: row.created_at, updated: row.updated_at }; }
 
-  /** Current claims (not past), of one model or all; notes about choosing in general have model null. */
   claims(model = undefined) {
     const rows = this.store.db.prepare("SELECT * FROM model_claims WHERE state != 'past' ORDER BY created_at").all().map((row) => this._row(row));
     return model === undefined ? rows : rows.filter((claim) => claim.model === (model === null ? null : modelKey(model)));
   }
 
-  /** Changes newest first, with whether each can still be undone. */
   changes({ since = 0, limit = 30 } = {}) {
     return this.store.db.prepare("SELECT * FROM model_guide_changes WHERE at >= ? ORDER BY at DESC, rowid DESC LIMIT ?").all(new Date(since).toISOString(), limit)
       .map((row) => ({ id: row.change_id, at: row.at, kind: row.kind, summary: row.summary, undone: Boolean(row.undone_at), canUndo: Boolean(row.undo_json) && !row.undone_at }));
@@ -92,7 +60,6 @@ export class ModelLearning {
 
   _claim(id) { return this._row(this.store.db.prepare("SELECT * FROM model_claims WHERE claim_id = ?").get(id)); }
 
-  /** Writes one change and the claims it touches, keeping what each was before. ops: [{ id?, write: {...} | null(retire) }]. */
   _change(kind, summary, ops) {
     const changeId = `mgc_${randomUUID().slice(0, 12)}`;
     const at = new Date(this.now()).toISOString();
@@ -120,7 +87,6 @@ export class ModelLearning {
     return changeId;
   }
 
-  /** Puts back what one change replaced. */
   undo(changeId) {
     const row = this.store.db.prepare("SELECT * FROM model_guide_changes WHERE change_id = ?").get(changeId);
     if (!row) throw Object.assign(new Error(`Unknown change: ${changeId}`), { statusCode: 404, code: "CHANGE_NOT_FOUND" });
@@ -139,24 +105,15 @@ export class ModelLearning {
     return { undone: changeId };
   }
 
-  // ----------------------------------------------------------------- notes
-
-  /** The person's own words about models ("Fable's copy is too flowery for me"). Kept as said. */
   note({ text, model = null }) {
     const words = clip(text, 600);
     if (!words) throw Object.assign(new Error("Write the note to add"), { statusCode: 400, code: "NOTE_MISSING" });
     const known = model ? this.guide.resolve(model) : null;
     const op = { write: { model: known ? known.id : null, text: words, state: "said", evidence: [] } };
-    // The change log names the note by id, never by its words, so forgetting it leaves nothing behind.
     const changeId = this._change("note", "You added a note about models.", [op]);
     return { note: this._claim(op.claimId), change: changeId };
   }
 
-  /**
-   * Erases a claim for good: a note the person wants gone, or a claim whose
-   * work no longer exists. It goes from the claims and from every change
-   * that held its words (as what a change replaced, or in its summary).
-   */
   erase(claimId) {
     const claim = this._claim(claimId);
     if (!claim) throw Object.assign(new Error(`Unknown note: ${claimId}`), { statusCode: 404, code: "NOTE_NOT_FOUND" });
@@ -176,9 +133,6 @@ export class ModelLearning {
     return { erased: claimId };
   }
 
-  // -------------------------------------------------------------- evidence
-
-  /** Finished work in the last weeks, as the analysis reads it. */
   evidence() {
     const since = new Date(this.now() - EVIDENCE_WEEKS * WEEK).toISOString();
     return this.store.db.prepare(`
@@ -199,11 +153,8 @@ export class ModelLearning {
       });
   }
 
-  // -------------------------------------------------------------- the run
-
   _meta(key) { return this.store.setting(key) ?? null; }
 
-  /** When the next run is due, or null when there is nothing new to learn from. */
   dueAt() {
     if (!this.every) return null;
     const last = this._meta("model_guide_ran");
@@ -214,7 +165,6 @@ export class ModelLearning {
     return last ? Date.parse(last.at) + this.every : this.now();
   }
 
-  /** Runs the analysis if it is due, else sets a timer. Never awaited by a turn. */
   kick() {
     if (this.running || this.stopped) return this.chain;
     const due = this.dueAt();
@@ -231,7 +181,6 @@ export class ModelLearning {
 
   stop() { this.stopped = true; clearTimeout(this.timer); }
 
-  /** Runs the analysis now (weekly, or asked for). Resolves to the changes it made. */
   run({ why = "asked" } = {}) {
     if (this.running) return this.chain;
     this.running = true;
@@ -240,7 +189,6 @@ export class ModelLearning {
   }
 
   async _run(why) {
-    // A claim resting on work that no longer exists may name what that work was about.
     const exists = this.store.db.prepare("SELECT 1 FROM work WHERE work_id = ?");
     for (const claim of this.claims()) {
       if (claim.state !== "said" && claim.evidence.length && !claim.evidence.some((id) => exists.get(id.replace(/^work:/, "")))) this.erase(claim.id);
@@ -270,7 +218,6 @@ export class ModelLearning {
     for (const claim of Array.isArray(answer.claims) ? answer.claims : []) {
       const text = clip(claim?.text, 400);
       const rests = [...new Set((Array.isArray(claim?.evidence) ? claim.evidence : []).map(String).filter((id) => known.has(id)))];
-      // A claim rests on work that exists; whether that is enough to rely on is the analysis's call, with its reason.
       if (!text || !rests.length) continue;
       const state = claim.state === "relied_on" ? "relied_on" : "seen";
       const id = currentIds.has(claim.id) ? claim.id : undefined;
@@ -286,10 +233,6 @@ export class ModelLearning {
     return made;
   }
 
-  /**
-   * New claims in the atlas since this install last looked (after an
-   * update), listed once as a change. The first look only records them.
-   */
   noticeAtlas(atlas) {
     const now = atlas.flatMap((entry) => entry.claims.map((claim) => `${entry.name}: ${claim.text}`));
     const seen = this._meta("model_atlas_seen");
@@ -299,7 +242,6 @@ export class ModelLearning {
     return added.slice(0, 10).map((line) => this._change("atlas", `The atlas now says: ${line}`, []));
   }
 
-  /** The last analysis: { at, why, pieces, changes } or null. */
   lastRun() { return this._meta("model_guide_ran"); }
   nextRun() { return this.dueAt(); }
 }

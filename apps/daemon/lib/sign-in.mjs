@@ -1,29 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 
-/**
- * Subscription sign-ins (ChatGPT, GitHub Copilot, SuperGrok, OpenRouter...),
- * each as a short-lived attempt the settings screen polls, the way opencode
- * does it. pi-ai runs the provider's own flow; this only relays it:
- *
- *   started -> waiting (a link, or a device code) -> completing -> saved
- *                     \-> waiting with a question (paste the code or the
- *                         redirect URL, when the browser cannot reach EV)
- *   any of them -> failed | expired (10 minutes) | cancelled
- *
- * An attempt lives in memory only. Its result, a connection, is what is kept.
- */
 const LIFETIME_MS = 10 * 60_000;
 const ENDED = new Set(["saved", "failed", "expired", "cancelled"]);
 const coded = (code, message, statusCode) => Object.assign(new Error(message), { code, statusCode });
 
-/**
- * Who signed in. Some flows (ChatGPT) are handed an OpenID ID token that
- * names the account, then drop it; their access token says nothing about who
- * it is. So while a sign-in runs, a token answer it receives is read for the
- * ID token's email, for the account's hint only. Calls outside a sign-in pass
- * through untouched.
- */
 const signingIn = new AsyncLocalStorage();
 let watching = false;
 function watchTokenAnswers() {
@@ -68,7 +49,6 @@ export class SignIns {
       attempt.error = error;
       attempt.question = null;
       clearTimeout(timer);
-      // Kept a while so the screen can read how it ended.
       setTimeout(() => this.attempts.delete(attempt.id), this.lifetimeMs).unref?.();
       return true;
     };
@@ -77,8 +57,6 @@ export class SignIns {
     timer.unref?.();
     const interaction = {
       signal: controller.signal,
-      // A question the flow asks: paste the code or the redirect URL, or a
-      // detail such as an enterprise domain. A choice takes the first option.
       prompt: (prompt) => new Promise((resolve, reject) => {
         if (prompt.type === "select") return resolve(prompt.options[0]?.id ?? "");
         const asked = { message: prompt.message, placeholder: prompt.placeholder ?? null, secret: prompt.type === "secret" };
@@ -115,7 +93,6 @@ export class SignIns {
 
   get(id) { return this.view(this._find(id)); }
 
-  /** The person's answer to the question the flow asked (usually the pasted code or redirect URL). */
   answer(id, text) {
     const attempt = this._find(id);
     if (!attempt.answer) throw coded("SIGN_IN_NOT_ASKING", "This sign-in is not waiting for anything to be pasted", 409);

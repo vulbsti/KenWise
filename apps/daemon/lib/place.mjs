@@ -4,26 +4,6 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 
-/**
- * Where KenWise runs, and what an agent's container sees of the machine.
- *
- * `EV_PLACE` is `local` (the person's own computer, the default) or `cloud`
- * (a machine they rent). The place only sets defaults; the code is the same:
- *
- * - local: the person's home (and any extra read roots) is mounted into
- *   every agent's container read-only at its real path; the secret places
- *   below are hidden; nothing outside the work's own folders is writable
- *   unless the person granted it.
- * - cloud: none of the machine's home is shown; one work folder
- *   (EV_WORK_FOLDER, default ~/work) is writable for all work.
- *
- * Grants are kept in the `files` setting and are written only from the
- * person: the page (Settings, Files) or their own words to EV (the `grant`
- * tool checks the words are in their message). Mounts are fixed when an
- * agent's turn starts, so a changed grant reaches running work at its next
- * step, when EV stops it there and resumes the same session.
- */
-
 export const PLACES = ["local", "cloud"];
 
 export function placeFromEnv(env = process.env) {
@@ -32,10 +12,6 @@ export function placeFromEnv(env = process.env) {
   return place;
 }
 
-/**
- * Secret places under the home that agents never see, even though they can
- * read the rest of it. A list, so the person can add to it in settings.
- */
 export const DEFAULT_HIDDEN = [
   ".env", ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
   ".config/gh", ".config/hub", ".password-store", ".local/share/keyrings", "Library/Keychains",
@@ -46,7 +22,6 @@ export const DEFAULT_HIDDEN = [
   ".bash_history", ".zsh_history", ".python_history", ".node_repl_history", ".local/share/fish/fish_history"
 ];
 
-/** Project secret files hidden across both writable and readable folders. */
 const PROJECT_SECRETS = /^\.env(\..+)?$/;
 const PROJECT_SECRETS_KEEP = /\.(example|sample|template|dist)$/;
 const SCAN_SKIP = new Set([
@@ -60,7 +35,6 @@ const expandHome = (path, home) => path === "~" ? home : path.startsWith("~/") ?
 const inside = (root, path) => { const rel = relative(root, path); return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel)); };
 const real = (path) => { try { return realpathSync(path); } catch { return null; } };
 
-/** A folder the person names, as an absolute real path, or an error saying why not. */
 export function folderPath(input, { home = homedir() } = {}) {
   const text = String(input ?? "").trim();
   if (!text) throw Object.assign(new Error("A folder is required"), { code: "INVALID_FOLDER" });
@@ -73,7 +47,6 @@ export function folderPath(input, { home = homedir() } = {}) {
   return found;
 }
 
-/** The person's file settings with defaults filled in. */
 export function fileSettings(saved) {
   const value = saved && typeof saved === "object" ? saved : {};
   const strings = (list) => Array.isArray(list) ? list.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()) : [];
@@ -84,7 +57,6 @@ export function fileSettings(saved) {
   };
 }
 
-/** A new grant record. `source` is where the person said it: "settings" or message:… */
 export function newGrant({ path, scope = "always", workId = null, goal = null, source }) {
   if (!SCOPES.includes(scope)) throw Object.assign(new Error(`scope must be one of ${SCOPES.join(", ")}`), { code: "INVALID_SCOPE" });
   if (scope === "work" && !workId) throw Object.assign(new Error("A grant for one piece of work needs the work"), { code: "INVALID_SCOPE" });
@@ -92,19 +64,16 @@ export function newGrant({ path, scope = "always", workId = null, goal = null, s
   return { id: randomUUID(), path, scope, ...(workId ? { workId } : {}), ...(goal ? { goal } : {}), source, at: new Date().toISOString() };
 }
 
-/** The goal a piece of work belongs to: the folder its shared workspace sits in, or the work itself. */
 export function goalOf(task) {
   const shared = task?.input?.sharedWorkspace;
   return shared ? String(shared).split("/")[0] : task?.taskId ?? null;
 }
 
-/** The grants that apply to one piece of work. */
 export function grantsFor(grants, task) {
   const goal = goalOf(task);
   return grants.filter((grant) => grant.scope === "always" || (grant.scope === "work" && grant.workId === task?.taskId) || (grant.scope === "goal" && grant.goal === goal));
 }
 
-/** `.env` files across writable and readable folders, walked breadth-first up to `depth` levels with caps so startup stays fast. */
 function projectSecrets(roots, { depth = 5, maxFiles = 200, maxDirs = 5_000, skipDirs = new Set() } = {}) {
   const found = [];
   const visited = new Set();
@@ -139,26 +108,11 @@ function projectSecrets(roots, { depth = 5, maxFiles = 200, maxDirs = 5_000, ski
   return found;
 }
 
-/**
- * Places that stay read-only inside a folder agents may change: KenWise's own
- * program, and what the person's shell or desktop runs at start. An agent that
- * could change them could give itself everything at the next start.
- */
 export const START_FILES = [
   ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".config/fish",
   ".local/bin", "bin", ".config/autostart", ".config/systemd", "Library/LaunchAgents", ".ssh", ".gitconfig", ".config/git"
 ];
 
-/**
- * What one agent's container sees of this machine, for one turn:
- * `read` folders mounted read-only, `write` folders read-write, `readOnly`
- * places inside a writable folder kept read-only, and `hiddenDirs` and
- * `hiddenFiles` covered by an empty folder or an empty file. Only paths that
- * exist are named (a mount point cannot be made inside a read-only folder).
- * `privatePaths` (KenWise's settings file and data) are always hidden;
- * `programPaths` (KenWise's code) are always read-only. In the cloud the
- * stored grants are not used: every work may change the work folder.
- */
 export function containerFiles({ place, settings, task, home = homedir(), privatePaths = [], programPaths = [], workFolder = null }) {
   const files = fileSettings(settings);
   const read = place === "local" ? [...new Set([home, ...files.readRoots.map((root) => real(resolve(expandHome(root, home))))].filter(Boolean))] : [];
@@ -178,24 +132,13 @@ export function containerFiles({ place, settings, task, home = homedir(), privat
   const skipDirs = new Set(hiddenDirs);
   for (const path of projectSecrets([...write, ...read], { skipDirs })) hide(path);
   const uniqueHiddenDirs = [...new Set(hiddenDirs)];
-  // Files inside an already-hidden directory are invisible under its tmpfs mount and must not be bind-mounted separately.
   const uniqueHiddenFiles = [...new Set(hiddenFiles)].filter((file) => !uniqueHiddenDirs.some((dir) => inside(dir, file)));
-  // A hidden folder wins over a grant inside it: the grant is dropped, not the hiding.
   const writable = write.filter((path) => !uniqueHiddenDirs.some((dir) => inside(dir, path)));
   const readOnly = [...new Set([...programPaths, ...START_FILES.map((name) => join(home, name))].map(real).filter(Boolean))]
     .filter((path) => writable.some((root) => inside(root, path)) && !uniqueHiddenDirs.some((dir) => inside(dir, path)) && !uniqueHiddenFiles.includes(path));
-  // A folder both read and granted is mounted once, writable.
   return { read: read.filter((path) => !writable.includes(path)), write: writable, readOnly, hiddenDirs: uniqueHiddenDirs, hiddenFiles: uniqueHiddenFiles };
 }
 
-/**
- * The `--mount` arguments for those files. Docker orders nested mounts by
- * depth itself. Docker reads each --mount as one CSV record, so every field
- * that holds a path is quoted: a comma or quote in a folder's name cannot add
- * or change a key (a later key wins, so `dst=` in a name would move a mount).
- * Podman splits on commas without quoting, so there a path holding a comma or
- * a quote stops the run. A line break or NUL stops it everywhere.
- */
 export function mountArgs({ read = [], write = [], readOnly = [], hiddenDirs = [], hiddenFiles = [] } = {}, cli = "docker") {
   const podman = isPodman(cli);
   const field = (key, path) => {
@@ -214,7 +157,6 @@ export function mountArgs({ read = [], write = [], readOnly = [], hiddenDirs = [
   ];
 }
 
-/** What an agent is told about its files, in the brief. `contained` is false when agents run on the machine itself. */
 export function filesNote({ place, contained = true, read = [], write = [] }, home = homedir()) {
   const show = (path) => path === home ? "~" : path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
   if (!contained) return "You run directly on the person's machine, as them, with no container: nothing stops you reading or changing their files, so change files only in your workspace unless the brief says otherwise, and never touch their keys, credentials or KenWise's own files.";
@@ -226,7 +168,6 @@ export function filesNote({ place, contained = true, read = [], write = [] }, ho
   return lines.join(" ");
 }
 
-/** What EV is shown about files, so it can judge when work needs a folder made writable. */
 export function filesPicture({ place, contained = true, settings, home = homedir() }) {
   const files = fileSettings(settings);
   const show = (path) => path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
@@ -236,7 +177,6 @@ export function filesPicture({ place, contained = true, settings, home = homedir
   return `KenWise runs on the person's own computer. Agents can read their files but change only their own workspace${grants.length ? ` and these folders: ${grants.join(", ")}` : ""}. Use grant when they let you change a folder; without a grant, agents work on a copy and the person is asked to apply it.`;
 }
 
-/** The container command line (docker, or podman), from EV_CONTAINER_CLI or what is installed. */
 let foundCli = null;
 export function containerCli(env = process.env) {
   if (env.EV_CONTAINER_CLI) return env.EV_CONTAINER_CLI;
@@ -247,13 +187,8 @@ export function containerCli(env = process.env) {
   return "docker";
 }
 
-/** True when the CLI is podman, which needs keep-id so files the agent writes stay the person's. */
 export const isPodman = (cli) => /(^|\/)podman$/.test(cli);
 
-/**
- * Why agents cannot be started in a container right now, in the person's
- * terms, or null when the runtime answers. Asked again at most once a minute.
- */
 let probed = { at: 0, problem: null, cli: null, image: null };
 export async function containerProblem(cli, image = process.env.EV_OPENCLAW_IMAGE || "ev-openclaw") {
   if (probed.cli === cli && probed.image === image && Date.now() - probed.at < 60_000) return probed.problem;
@@ -274,13 +209,6 @@ export async function containerProblem(cli, image = process.env.EV_OPENCLAW_IMAG
   return problem;
 }
 
-/**
- * The files setup for one KenWise: what agents see, and the grants. Grants
- * and lists live in the `files` setting of the store. `changed(grant, how)`
- * is called after a grant is added or taken back, so running work it covers
- * can be told at its next step. `contained` is false when agents run on the
- * machine itself (EV_OPENCLAW_SANDBOX=host), so nothing here is enforced.
- */
 export function createFiles({ store, place = placeFromEnv(), contained = true, home = homedir(), privatePaths = [], programPaths = [], workFolder = join(home, "work"), changed = () => {} }) {
   const settings = () => fileSettings(store.setting("files"));
   const save = (value) => store.saveSetting("files", value);
@@ -294,7 +222,6 @@ export function createFiles({ store, place = placeFromEnv(), contained = true, h
     forTask: (task) => containerFiles({ place, settings: settings(), task, home, privatePaths, programPaths, workFolder: place === "cloud" ? workFolder : null }),
     note: (task) => filesNote({ place, contained, ...api.forTask(task) }, home),
     picture: () => filesPicture({ place, contained, settings: settings(), home }),
-    /** What the page shows: the place, read roots, hidden list and grants, with paths as the person writes them. */
     view({ runtime = null } = {}) {
       const files = settings();
       return {
@@ -309,15 +236,9 @@ export function createFiles({ store, place = placeFromEnv(), contained = true, h
         grants: place === "local" ? files.grants.map((grant) => ({ ...grant, shown: show(grant.path) })) : []
       };
     },
-    /** The grants made on the words of one of the person's messages, as the conversation shows them. */
     grantsFrom(messageId) {
       return settings().grants.filter((grant) => grant.source === `message:${messageId}`).map((grant) => ({ id: grant.id, shown: show(grant.path), scope: grant.scope }));
     },
-    /**
-     * Checks a grant could be made and returns the folder as shown; throws why
-     * not. `fromWords` is a grant on the person's words to EV: the home and the
-     * read roots can only be granted with their own click on the Files screen.
-     */
     check({ folder, scope = "always", task = null, fromWords = false }) {
       if (place === "cloud") refuse(`On a cloud machine every piece of work can already change ${show(workFolder)}; grants are for your own computer.`, "NOT_NEEDED");
       const path = folderPath(folder, { home });
@@ -333,7 +254,6 @@ export function createFiles({ store, place = placeFromEnv(), contained = true, h
       return show(path);
     },
     changed,
-    /** Adds a grant the person made. `source` is "settings" or the message:… they said it in. */
     grant({ folder, scope = "always", task = null, source, notify = true }) {
       api.check({ folder, scope, task, fromWords: source !== "settings" });
       const path = folderPath(folder, { home });
@@ -353,13 +273,11 @@ export function createFiles({ store, place = placeFromEnv(), contained = true, h
       changed(grant, "revoked");
       return grant;
     },
-    /** A grant for one piece of work ends when that work is delivered. */
     endWork(taskId) {
       const files = settings();
       const kept = files.grants.filter((grant) => !(grant.scope === "work" && grant.workId === taskId));
       if (kept.length !== files.grants.length) save({ ...files, grants: kept });
     },
-    /** The person's extra read roots and hidden places. */
     saveLists({ readRoots, hidden }) {
       const files = settings();
       const roots = readRoots === undefined ? files.readRoots : readRoots.map((root) => folderPath(root, { home }));
