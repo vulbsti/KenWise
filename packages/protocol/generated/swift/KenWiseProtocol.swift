@@ -42,6 +42,11 @@ public enum ApprovalTier: String, Codable, Sendable, Equatable {
     case tier2Standing = "tier2_standing"
 }
 
+public enum ApprovalDecisionAction: String, Codable, Sendable, Equatable {
+    case approve = "approve"
+    case dismiss = "dismiss"
+}
+
 public enum MessageRole: String, Codable, Sendable, Equatable {
     case user = "user"
     case kenwise = "kenwise"
@@ -84,11 +89,64 @@ public struct ApprovalCard: Codable, Sendable, Equatable {
     public let agentId: String?
     public let tier: ApprovalTier
     public let status: ApprovalStatus
+    public let kind: String?
     public let title: String
     public let summary: String
+    public let targetPath: String?
     public let previewDiff: String?
+    public let executedCount: Int?
     public let createdAt: String
     public let resolvedAt: String?
+}
+
+public struct ApprovalDecision: Codable, Sendable, Equatable {
+    public let approvalId: String
+    public let decision: ApprovalDecisionAction
+    public let note: String?
+    public let decidedAt: String?
+}
+
+public struct NodeHello: Codable, Sendable, Equatable {
+    public let nodeId: String
+    public let name: String
+    public let mode: NodeMode
+    public let protocolVersion: String
+    public let hostname: String?
+    public let platform: String?
+}
+
+public struct NodeHeartbeat: Codable, Sendable, Equatable {
+    public let nodeId: String
+    public let at: String
+    public let activeTasks: Int?
+    public let load: Double?
+}
+
+public struct NodeTaskDispatch: Codable, Sendable, Equatable {
+    public let taskId: String
+    public let nodeId: String
+    public let agentId: String
+    public let runId: String?
+    public let title: String
+    public let payloadJson: String
+    public let dispatchedAt: String
+}
+
+public struct NodeTaskPause: Codable, Sendable, Equatable {
+    public let taskId: String
+    public let nodeId: String
+    public let reason: String
+    public let pausedAt: String
+}
+
+public struct NodeTaskResult: Codable, Sendable, Equatable {
+    public let taskId: String
+    public let nodeId: String
+    public let status: RunStatus
+    public let summary: String?
+    public let outputJson: String?
+    public let error: String?
+    public let completedAt: String
 }
 
 public struct MessageRecord: Codable, Sendable, Equatable {

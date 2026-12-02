@@ -29,6 +29,10 @@
         <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l8 4.5-8 4.5-8-4.5z"></path><path d="M4 13.5l8 4.5 8-4.5"></path></svg>
         <span class="t">Work</span><span id="work-need" class="need" hidden></span>
       </button>
+      <button id="open-control" class="pbtn" type="button" aria-label="Approvals and paired nodes">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7l7-4z"></path><path d="M9.5 12.2l1.8 1.8 3.5-3.8"></path></svg>
+        <span class="t">Control</span><span id="control-need" class="need" hidden></span>
+      </button>
       <button id="open-you" class="pbtn" type="button" aria-label="How KenWise understands you">
         <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"></path><path d="M4.5 20a7.5 7.5 0 0 1 15 0"></path></svg>
         <span class="t">You</span>
@@ -120,6 +124,29 @@
       </button>
     </div>
     <div id="work-body" class="sheet-b"></div>
+  </aside>
+
+  <aside id="sheet-control" class="sheet sh-control" aria-label="Approvals and paired nodes">
+    <div class="sheet-h">
+      <div class="control-h">
+        <h2>Approvals &amp; Nodes</h2>
+        <span id="engine-status-badge" class="badge engine-pill" hidden></span>
+      </div>
+      <button class="ibtn" type="button" data-close aria-label="Close">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </div>
+    <div id="control-body" class="sheet-b">
+      <p id="control-status" class="note" role="status"></p>
+      <section>
+        <h3>Pending Approvals</h3>
+        <div id="approvals-list" class="stack"></div>
+      </section>
+      <section>
+        <h3>Paired Nodes</h3>
+        <div id="nodes-list" class="tile rows"></div>
+      </section>
+    </div>
   </aside>
 
   <aside id="sheet-you" class="sheet sh-you" aria-label="How I understand you">

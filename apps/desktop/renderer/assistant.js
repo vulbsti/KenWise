@@ -13,6 +13,12 @@ const elements = {
   workNeed: $("work-need"),
   openWork: $("open-work"),
   workBody: $("work-body"),
+  controlNeed: $("control-need"),
+  openControl: $("open-control"),
+  approvalsList: $("approvals-list"),
+  nodesList: $("nodes-list"),
+  controlStatus: $("control-status"),
+  engineStatusBadge: $("engine-status-badge"),
   railWork: $("rail-work"),
   findInput: $("find-input"),
   findBrowse: $("find-browse"),
@@ -855,6 +861,8 @@ function applySnapshot(data) {
   earlier = Boolean(data.earlier);
   takeLook(data.look);
   takeHeld(data.held ?? null);
+  if (Array.isArray(data.approvals)) takeApprovals(data.approvals, { notify: false });
+  if (Array.isArray(data.nodes)) takeNodes(data.nodes);
   loaded = true;
   render();
   toBottom();
@@ -874,6 +882,8 @@ function applyChange(data) {
   if (typeof data.thinking === "boolean") thinking = data.thinking;
   if (data.look) takeLook(data.look);
   if ("held" in data) takeHeld(data.held);
+  if (Array.isArray(data.approvals)) takeApprovals(data.approvals, { notify: true });
+  if (Array.isArray(data.nodes)) takeNodes(data.nodes);
   render();
 }
 
@@ -1077,15 +1087,16 @@ elements.stream.addEventListener("scroll", () => {
 
 new ResizeObserver(() => { if (following) toBottom(); }).observe(elements.col);
 
-const SHEETS = ["sheet-find", "sheet-work", "sheet-you", "sheet-settings"];
+const SHEETS = ["sheet-find", "sheet-work", "sheet-control", "sheet-you", "sheet-settings"];
 let sheetOpener = null;
 function openSheet(name, opener) {
   closeSheets({ restore: false });
   sheetOpener = opener ?? document.activeElement;
   root.classList.add(name);
   if (name === "sheet-work") renderWork();
+  if (name === "sheet-control") { renderControl(); void loadControl(); }
   if (name === "sheet-find") { renderBrowse(); elements.findInput.placeholder = focus ? `Search in ${focus.name}` : "Search everything said and done"; void loadThreads(); }
-  const sheet = { "sheet-find": "sheet-find", "sheet-work": "sheet-work", "sheet-you": "sheet-you", "sheet-settings": "sheet-look" }[name];
+  const sheet = { "sheet-find": "sheet-find", "sheet-work": "sheet-work", "sheet-control": "sheet-control", "sheet-you": "sheet-you", "sheet-settings": "sheet-look" }[name];
   const focusable = name === "sheet-find" ? elements.findInput : $(sheet).querySelector("button, input");
   requestAnimationFrame(() => focusable?.focus());
 }
@@ -1097,6 +1108,7 @@ function closeSheets({ restore = true } = {}) {
 
 $("open-find").addEventListener("click", (event) => openSheet("sheet-find", event.currentTarget));
 $("open-work").addEventListener("click", (event) => openSheet("sheet-work", event.currentTarget));
+$("open-control").addEventListener("click", (event) => openSheet("sheet-control", event.currentTarget));
 $("open-you").addEventListener("click", (event) => { openSheet("sheet-you", event.currentTarget); void showUnderstanding(); });
 $("open-look").addEventListener("click", (event) => { openSheet("sheet-settings", event.currentTarget); settingsTab(["models", "accounts", "files", "look"].find((name) => root.classList.contains(`stab-${name}`)) ?? "models"); });
 $("scrim").addEventListener("click", () => closeSheets());
@@ -2093,3 +2105,125 @@ $("restbar-allow").addEventListener("click", (event) => {
 });
 $("restbar-open").addEventListener("click", (event) => { openSheet("sheet-settings", event.currentTarget); settingsTab("accounts"); });
 void loadAccounts();
+
+let pendingApprovals = [];
+let pairedNodes = [];
+const notifiedApprovals = new Set();
+
+function renderDiff(diff) {
+  return String(diff ?? "").split("\n").map((line) => {
+    const cls = line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@") ? "diff-hdr"
+      : line.startsWith("+") ? "diff-add"
+      : line.startsWith("-") ? "diff-del"
+      : "";
+    return cls ? `<span class="${cls}">${escapeHtml(line)}</span>` : `${escapeHtml(line)}\n`;
+  }).join("");
+}
+
+function takeApprovals(list = [], { notify = false } = {}) {
+  pendingApprovals = list.filter((item) => item?.status === "pending");
+  for (const item of pendingApprovals) {
+    if (!notifiedApprovals.has(item.approvalId)) {
+      notifiedApprovals.add(item.approvalId);
+      if (notify && window.kenwiseDesktop?.notifyApproval) {
+        void window.kenwiseDesktop.notifyApproval({ approvalId: item.approvalId, title: item.title, summary: item.summary }).catch(() => {});
+      }
+    }
+  }
+  renderControl();
+}
+
+function takeNodes(list = []) {
+  pairedNodes = Array.isArray(list) ? list : [];
+  renderControl();
+}
+
+function renderControl() {
+  const countPending = pendingApprovals.length;
+  elements.controlNeed.hidden = countPending === 0;
+  elements.openControl.setAttribute("aria-label", countPending ? `Approvals and paired nodes. ${countPending} pending approval${countPending === 1 ? "" : "s"}` : "Approvals and paired nodes");
+  if (!root.classList.contains("sheet-control")) return;
+
+  elements.approvalsList.innerHTML = countPending
+    ? pendingApprovals.map((card) => `
+      <article class="tile approval-card" data-approval-id="${escapeHtml(card.approvalId)}">
+        <div class="card-h">
+          <span class="card-t">${escapeHtml(card.title)}</span>
+          <span class="badge">${escapeHtml(card.kind === "file_patch" ? "Diff & Apply" : "Tier 1")}</span>
+        </div>
+        <p class="card-b">${escapeHtml(card.summary)}</p>
+        ${card.targetPath ? `<p class="note"><code>${escapeHtml(card.targetPath)}</code></p>` : ""}
+        ${card.previewDiff ? `<pre class="diff">${renderDiff(card.previewDiff)}</pre>` : ""}
+        <div class="acts">
+          <button type="button" class="btn primary" data-approve="${escapeHtml(card.approvalId)}">Approve</button>
+          <button type="button" class="btn quiet" data-dismiss="${escapeHtml(card.approvalId)}">Dismiss</button>
+        </div>
+      </article>`).join("")
+    : `<p class="note">No pending approvals.</p>`;
+
+  elements.nodesList.innerHTML = pairedNodes.length
+    ? pairedNodes.map((node) => `
+      <div class="row">
+        <div class="row-m">
+          <span class="row-t">${escapeHtml(node.name)}</span>
+          <span class="row-s">${escapeHtml(node.mode === "dedicated" ? "Dedicated host" : "Personal sandbox")}${node.lastSeenAt ? ` · seen ${escapeHtml(shortWhen(node.lastSeenAt))}` : ""}</span>
+        </div>
+        <span class="state ${node.online ? "node-online" : "node-offline"}"><span class="dot"></span>${node.online ? "Online" : "Offline"}</span>
+      </div>`).join("")
+    : `<div class="row"><div class="row-m"><span class="row-s">No paired execution nodes yet.</span></div></div>`;
+}
+
+async function loadControl() {
+  try {
+    const [approvalsRes, nodesRes] = await Promise.all([
+      fetch("/api/v1/approvals?status=pending", { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))),
+      fetch("/api/v1/nodes", { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))),
+    ]);
+    elements.controlStatus.textContent = "";
+    takeApprovals(approvalsRes.approvals ?? [], { notify: false });
+    takeNodes(nodesRes.nodes ?? []);
+  } catch (error) {
+    elements.controlStatus.textContent = `Could not load control state: ${error.message}`;
+  }
+}
+
+elements.approvalsList.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-approve], [data-dismiss]");
+  if (!button) return;
+  const approvalId = button.dataset.approve || button.dataset.dismiss;
+  const decision = button.dataset.approve ? "approve" : "dismiss";
+  button.disabled = true;
+  elements.controlStatus.textContent = "";
+  try {
+    const response = await fetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+    await loadControl();
+  } catch (error) {
+    elements.controlStatus.textContent = error.message;
+    button.disabled = false;
+  }
+});
+
+if (window.kenwiseDesktop) {
+  void window.kenwiseDesktop.engineStatus?.().then((status) => {
+    if (!status) return;
+    elements.engineStatusBadge.textContent = status.mode === "remote" ? "Remote Engine" : "Local Engine";
+    elements.engineStatusBadge.title = status.url ?? "";
+    elements.engineStatusBadge.hidden = false;
+  }).catch(() => {});
+  window.kenwiseDesktop.onFocusApproval?.((approvalId) => {
+    openSheet("sheet-control", elements.openControl);
+    if (approvalId) {
+      requestAnimationFrame(() => {
+        const card = elements.approvalsList.querySelector(`[data-approval-id="${CSS.escape(approvalId)}"]`);
+        card?.scrollIntoView({ block: "center", behavior: "smooth" });
+        card?.classList.add("flash");
+      });
+    }
+  });
+}

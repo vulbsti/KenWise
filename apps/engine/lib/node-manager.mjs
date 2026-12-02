@@ -1,0 +1,319 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { codedError, parse } from "./store.mjs";
+
+export const NODE_MODES = ["dedicated", "personal_sandbox"];
+export const NODE_TASK_STATUSES = ["queued", "running", "paused_offline", "completed", "failed"];
+const SAFE_ID = /^[A-Za-z0-9._:-]{1,64}$/;
+
+function hashToken(token) {
+  return createHash("sha256").update(String(token)).digest("hex");
+}
+
+function hashesEqual(expectedHex, givenHex) {
+  const a = Buffer.from(expectedHex, "utf8");
+  const b = Buffer.from(givenHex, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function mapNode(row) {
+  if (!row) return null;
+  return {
+    nodeId: row.node_id,
+    name: row.name,
+    mode: row.mode,
+    online: row.online === 1,
+    protocolVersion: row.protocol_version,
+    hostname: row.hostname ?? undefined,
+    platform: row.platform ?? undefined,
+    heartbeatTtlMs: row.heartbeat_ttl_ms,
+    lastSeenAt: row.last_seen_at,
+    pairedAt: row.paired_at,
+  };
+}
+
+function mapTask(row) {
+  if (!row) return null;
+  return {
+    taskId: row.task_id,
+    nodeId: row.node_id,
+    agentId: row.agent_id,
+    runId: row.run_id ?? undefined,
+    title: row.title,
+    status: row.status,
+    payload: parse(row.payload_json, {}),
+    result: parse(row.result_json, undefined) ?? undefined,
+    execCount: row.exec_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    completedAt: row.completed_at ?? undefined,
+  };
+}
+
+export class NodeManager {
+  constructor({ store, defaultHeartbeatTtlMs = 30_000, clock = () => Date.now() }) {
+    this.store = store;
+    this.defaultHeartbeatTtlMs = defaultHeartbeatTtlMs;
+    this.clock = clock;
+    this.sweepTimer = null;
+  }
+
+  nowIso() {
+    return new Date(this.clock()).toISOString();
+  }
+
+  start({ sweepIntervalMs = 5_000 } = {}) {
+    if (this.sweepTimer) return this;
+    this.sweepTimer = setInterval(() => {
+      try { this.sweepOffline(); } catch {}
+    }, sweepIntervalMs);
+    this.sweepTimer.unref?.();
+    return this;
+  }
+
+  stop() {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
+  /** Transitions any node past its heartbeat TTL offline and pauses its running tasks atomically. */
+  sweepOffline() {
+    const nowMs = this.clock();
+    const nowIso = new Date(nowMs).toISOString();
+    return this.store.tx(() => {
+      const onlineNodes = this.store.db.prepare("SELECT node_id, last_seen_at, heartbeat_ttl_ms FROM nodes WHERE online = 1").all();
+      const expired = [];
+      for (const node of onlineNodes) {
+        const lastSeenMs = Date.parse(node.last_seen_at);
+        if (!Number.isFinite(lastSeenMs) || lastSeenMs + node.heartbeat_ttl_ms <= nowMs) {
+          this.store.db.prepare("UPDATE nodes SET online = 0 WHERE node_id = ?").run(node.node_id);
+          const running = this.store.db.prepare("SELECT task_id FROM node_tasks WHERE node_id = ? AND status = 'running'").all(node.node_id);
+          if (running.length) {
+            this.store.db.prepare("UPDATE node_tasks SET status = 'paused_offline', updated_at = ? WHERE node_id = ? AND status = 'running'")
+              .run(nowIso, node.node_id);
+          }
+          const pausedTaskIds = running.map((row) => row.task_id);
+          this.store.event({ type: "node", data: { nodeId: node.node_id, online: false, reason: "heartbeat_timeout", pausedTaskIds } });
+          expired.push({ nodeId: node.node_id, pausedTaskIds });
+        }
+      }
+      return expired;
+    });
+  }
+
+  pair({
+    nodeId = `node-${randomUUID().slice(0, 12)}`,
+    name,
+    mode = "personal_sandbox",
+    hostname = null,
+    platform = null,
+    protocolVersion = "1.0.0",
+    heartbeatTtlMs = this.defaultHeartbeatTtlMs,
+  }) {
+    const cleanId = String(nodeId ?? "").trim();
+    if (!SAFE_ID.test(cleanId)) {
+      throw codedError("INVALID_NODE", "nodeId must be 1-64 safe identifier characters", { statusCode: 400 });
+    }
+    const cleanName = String(name ?? "").trim();
+    if (!cleanName || cleanName.length > 120) {
+      throw codedError("INVALID_NODE", "name must be 1-120 characters", { statusCode: 400 });
+    }
+    if (!NODE_MODES.includes(mode)) {
+      throw codedError("INVALID_NODE", `mode must be one of ${NODE_MODES.join(", ")}`, { statusCode: 400 });
+    }
+    const ttl = Number(heartbeatTtlMs);
+    if (!Number.isFinite(ttl) || ttl < 10) {
+      throw codedError("INVALID_NODE", "heartbeatTtlMs must be a positive number", { statusCode: 400 });
+    }
+
+    const token = `kwn_${cleanId}.${randomBytes(32).toString("base64url")}`;
+    const tokenHash = hashToken(token);
+    const now = this.nowIso();
+
+    const node = this.store.tx(() => {
+      const existing = this.store.db.prepare("SELECT node_id FROM nodes WHERE node_id = ?").get(cleanId);
+      if (existing) {
+        throw codedError("NODE_EXISTS", `Node ${cleanId} is already paired`, { statusCode: 409 });
+      }
+      this.store.db.prepare(`
+        INSERT INTO nodes (
+          node_id, name, mode, token_hash, online, protocol_version,
+          hostname, platform, heartbeat_ttl_ms, last_seen_at, paired_at
+        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+      `).run(cleanId, cleanName, mode, tokenHash, String(protocolVersion), hostname, platform, Math.round(ttl), now, now);
+      this.store.event({ type: "node", data: { nodeId: cleanId, paired: true, online: false, mode } });
+      return mapNode(this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(cleanId));
+    });
+
+    return { node, token };
+  }
+
+  verifyNodeToken(nodeId, bearerToken) {
+    if (!nodeId || typeof bearerToken !== "string" || !bearerToken) return false;
+    const row = this.store.db.prepare("SELECT token_hash FROM nodes WHERE node_id = ?").get(nodeId);
+    if (!row) return false;
+    return hashesEqual(row.token_hash, hashToken(bearerToken));
+  }
+
+  getNode(nodeId) {
+    this.sweepOffline();
+    return mapNode(this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId));
+  }
+
+  listNodes() {
+    this.sweepOffline();
+    return this.store.db.prepare("SELECT * FROM nodes ORDER BY paired_at DESC, rowid DESC").all().map(mapNode);
+  }
+
+  heartbeat(nodeId, { protocolVersion = null, hostname = null, platform = null } = {}) {
+    this.sweepOffline();
+    const now = this.nowIso();
+    return this.store.tx(() => {
+      const row = this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId);
+      if (!row) throw codedError("NODE_NOT_FOUND", `Node ${nodeId} not found`, { statusCode: 404 });
+
+      const wasOffline = row.online === 0;
+      this.store.db.prepare(`
+        UPDATE nodes
+        SET online = 1,
+            last_seen_at = ?,
+            protocol_version = COALESCE(?, protocol_version),
+            hostname = COALESCE(?, hostname),
+            platform = COALESCE(?, platform)
+        WHERE node_id = ?
+      `).run(now, protocolVersion, hostname, platform, nodeId);
+
+      // Resume paused_offline tasks and start queued tasks now that the node is online.
+      const paused = this.store.db.prepare("SELECT task_id FROM node_tasks WHERE node_id = ? AND status = 'paused_offline'").all(nodeId);
+      if (paused.length) {
+        this.store.db.prepare("UPDATE node_tasks SET status = 'running', updated_at = ? WHERE node_id = ? AND status = 'paused_offline'")
+          .run(now, nodeId);
+      }
+      const queued = this.store.db.prepare("SELECT task_id FROM node_tasks WHERE node_id = ? AND status = 'queued'").all(nodeId);
+      if (queued.length) {
+        this.store.db.prepare("UPDATE node_tasks SET status = 'running', updated_at = ? WHERE node_id = ? AND status = 'queued'")
+          .run(now, nodeId);
+      }
+
+      const resumedTaskIds = paused.map((item) => item.task_id);
+      const dispatchedTaskIds = queued.map((item) => item.task_id);
+      if (wasOffline || resumedTaskIds.length || dispatchedTaskIds.length) {
+        this.store.event({ type: "node", data: { nodeId, online: true, resumedTaskIds, dispatchedTaskIds } });
+      }
+
+      const node = mapNode(this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId));
+      const resumedTasks = resumedTaskIds.map((id) => mapTask(this.store.db.prepare("SELECT * FROM node_tasks WHERE task_id = ?").get(id)));
+      const dispatchedTasks = dispatchedTaskIds.map((id) => mapTask(this.store.db.prepare("SELECT * FROM node_tasks WHERE task_id = ?").get(id)));
+      return { node, resumedTasks, dispatchedTasks };
+    });
+  }
+
+  /** Enforces TLA+ NoRunningOnOfflineNode: pauses every running task on the node atomically. */
+  markOffline(nodeId, { reason = "disconnect" } = {}) {
+    const now = this.nowIso();
+    return this.store.tx(() => {
+      const row = this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId);
+      if (!row) throw codedError("NODE_NOT_FOUND", `Node ${nodeId} not found`, { statusCode: 404 });
+
+      this.store.db.prepare("UPDATE nodes SET online = 0 WHERE node_id = ?").run(nodeId);
+      const running = this.store.db.prepare("SELECT task_id FROM node_tasks WHERE node_id = ? AND status = 'running'").all(nodeId);
+      if (running.length) {
+        this.store.db.prepare("UPDATE node_tasks SET status = 'paused_offline', updated_at = ? WHERE node_id = ? AND status = 'running'")
+          .run(now, nodeId);
+      }
+      const pausedTaskIds = running.map((item) => item.task_id);
+      this.store.event({ type: "node", data: { nodeId, online: false, reason: String(reason), pausedTaskIds } });
+      const node = mapNode(this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId));
+      const pausedTasks = pausedTaskIds.map((id) => mapTask(this.store.db.prepare("SELECT * FROM node_tasks WHERE task_id = ?").get(id)));
+      return { node, pausedTasks };
+    });
+  }
+
+  dispatchTask({
+    taskId = randomUUID(),
+    nodeId,
+    agentId = "default",
+    runId = null,
+    title,
+    payload = {},
+  }) {
+    this.sweepOffline();
+    const cleanTitle = String(title ?? "").trim();
+    if (!cleanTitle || cleanTitle.length > 240) {
+      throw codedError("INVALID_TASK", "title must be 1-240 characters", { statusCode: 400 });
+    }
+    const now = this.nowIso();
+    return this.store.tx(() => {
+      const node = this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId);
+      if (!node) throw codedError("NODE_NOT_FOUND", `Node ${nodeId} not found`, { statusCode: 404 });
+      const status = node.online === 1 ? "running" : "queued";
+      this.store.db.prepare(`
+        INSERT INTO node_tasks (
+          task_id, node_id, agent_id, run_id, title, status, payload_json, exec_count, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      `).run(taskId, nodeId, String(agentId || "default"), runId, cleanTitle, status, JSON.stringify(payload ?? {}), now, now);
+      this.store.event({ type: "node", data: { nodeId, taskId, status } });
+      return mapTask(this.store.db.prepare("SELECT * FROM node_tasks WHERE task_id = ?").get(taskId));
+    });
+  }
+
+  getTask(taskId) {
+    this.sweepOffline();
+    return mapTask(this.store.db.prepare("SELECT * FROM node_tasks WHERE task_id = ?").get(taskId));
+  }
+
+  listTasks(nodeId, { status = null } = {}) {
+    this.sweepOffline();
+    const node = this.store.db.prepare("SELECT node_id FROM nodes WHERE node_id = ?").get(nodeId);
+    if (!node) throw codedError("NODE_NOT_FOUND", `Node ${nodeId} not found`, { statusCode: 404 });
+    if (status !== null && !NODE_TASK_STATUSES.includes(status)) {
+      throw codedError("INVALID_TASK", `status must be one of ${NODE_TASK_STATUSES.join(", ")}`, { statusCode: 400 });
+    }
+    const rows = status
+      ? this.store.db.prepare("SELECT * FROM node_tasks WHERE node_id = ? AND status = ? ORDER BY created_at ASC, rowid ASC").all(nodeId, status)
+      : this.store.db.prepare("SELECT * FROM node_tasks WHERE node_id = ? ORDER BY created_at ASC, rowid ASC").all(nodeId);
+    return rows.map(mapTask);
+  }
+
+  /** Enforces TLA+ TaskAtMostOnce & NoRunningOnOfflineNode on completion. */
+  completeTask(nodeId, taskId, { status = "completed", summary = null, output = null, error = null } = {}) {
+    this.sweepOffline();
+    if (status !== "completed" && status !== "failed") {
+      throw codedError("INVALID_TASK", "status must be 'completed' or 'failed'", { statusCode: 400 });
+    }
+    const now = this.nowIso();
+    return this.store.tx(() => {
+      const node = this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId);
+      if (!node) throw codedError("NODE_NOT_FOUND", `Node ${nodeId} not found`, { statusCode: 404 });
+      const task = this.store.db.prepare("SELECT * FROM node_tasks WHERE task_id = ? AND node_id = ?").get(taskId, nodeId);
+      if (!task) throw codedError("TASK_NOT_FOUND", `Task ${taskId} not found on node ${nodeId}`, { statusCode: 404 });
+
+      if (task.exec_count >= 1 || task.status === "completed" || task.status === "failed") {
+        return { task: mapTask(task), replayed: true };
+      }
+      if (node.online !== 1) {
+        throw codedError("NODE_OFFLINE", `Node ${nodeId} is offline; task ${taskId} cannot complete while offline`, { statusCode: 409 });
+      }
+      if (task.status !== "running") {
+        throw codedError("TASK_NOT_RUNNING", `Task ${taskId} is ${task.status}, not running`, { statusCode: 409 });
+      }
+
+      const result = {
+        ...(summary !== null && summary !== undefined ? { summary: String(summary) } : {}),
+        ...(output !== null && output !== undefined ? { output } : {}),
+        ...(error !== null && error !== undefined ? { error: String(error) } : {}),
+      };
+      const updated = this.store.db.prepare(`
+        UPDATE node_tasks
+        SET status = ?, exec_count = 1, result_json = ?, updated_at = ?, completed_at = ?
+        WHERE task_id = ? AND node_id = ? AND status = 'running' AND exec_count = 0
+      `).run(status, JSON.stringify(result), now, now, taskId, nodeId);
+
+      const fresh = mapTask(this.store.db.prepare("SELECT * FROM node_tasks WHERE task_id = ?").get(taskId));
+      if (updated.changes !== 1) return { task: fresh, replayed: true };
+      this.store.event({ type: "node", data: { nodeId, taskId, status } });
+      return { task: fresh, replayed: false };
+    });
+  }
+}
