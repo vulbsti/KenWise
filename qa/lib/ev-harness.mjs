@@ -37,7 +37,7 @@ export async function startServer(dataDir, logPath, { timeOffsetMs = 0, env = {}
   const port = await freePort();
   await mkdir(dataDir, { recursive: true });
   const preload = timeOffsetMs ? ["--import", join(projectRoot, "qa/lib/shift-clock.mjs")] : [];
-  const child = spawn(process.execPath, [...preload, join(projectRoot, "apps/daemon/server.mjs")], {
+  const child = spawn(process.execPath, [...preload, join(projectRoot, "apps/engine/server.mjs")], {
     cwd: projectRoot,
     env: { ...process.env, ...env, EV_API_TOKEN: apiToken, EV_DATA_DIR: dataDir, EV_PORT: String(port), EV_HOST: "127.0.0.1", EV_QA_TIME_OFFSET_MS: String(timeOffsetMs) },
     stdio: ["ignore", "pipe", "pipe"]

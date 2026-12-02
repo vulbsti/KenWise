@@ -97,7 +97,7 @@ main() {
   echo
   echo "KenWise is installed. Next:"
   if grep -q '^OPENCODE_API=$' "$home/.env"; then echo "  Put your model key in $home/.env (OPENCODE_API=...)."; fi
-  echo "  Run: kenwise open"
+  echo "  Run: kenwise start   (or install desktop deps and run: kenwise desktop)"
   if [ -z "$runtime_ok" ]; then echo "  Then start docker or podman and run: kenwise update   (builds the agent container)"; fi
   if grep -q '^EV_PLACE=cloud' "$home/.env"; then
     echo

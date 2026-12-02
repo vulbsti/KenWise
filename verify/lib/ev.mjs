@@ -44,7 +44,7 @@ export async function startEV({ script = {}, env = {}, keep = false } = {}) {
 
   async function boot() {
     const port = await freePort();
-    child = spawn(process.execPath, [join(projectRoot, "apps/daemon/server.mjs")], {
+    child = spawn(process.execPath, [join(projectRoot, "apps/engine/server.mjs")], {
       cwd: projectRoot,
       env: {
         ...process.env,

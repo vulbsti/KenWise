@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { callModel, parseModelJson } from "../../apps/daemon/lib/ev-model.mjs";
+import { callModel, parseModelJson } from "../../apps/engine/lib/ev-model.mjs";
 
 // The runners read EV's .env too, so one key setup serves EV and the QA models.
 function dotEnvKey(name) {

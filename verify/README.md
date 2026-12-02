@@ -70,7 +70,7 @@ Every check starts its own EV: a temporary data directory, a temporary home, a f
 - **`lib/protocol.mjs`** is the only file that knows what EV's prompts, tool calls and reports look like.
 - **`lib/ev.mjs`** starts, crashes and restarts EV and reads what the person could see: the conversation, the work, the memory page, the files on disk.
 - **`lib/browser.mjs`** opens the real page for the two checks about what is on screen.
-- **`lib/self-test.mjs`** runs first and proves the stand-in's tool-calling side in all three shapes with a minimal loop over EV's own model layer (`modelTurn` in `apps/daemon/lib/ev-model.mjs`), so a "not built" is never the harness's own fault.
+- **`lib/self-test.mjs`** runs first and proves the stand-in's tool-calling side in all three shapes with a minimal loop over EV's own model layer (`modelTurn` in `apps/engine/lib/ev-model.mjs`), so a "not built" is never the harness's own fault.
 
 ## What the checks assume about work not built yet
 

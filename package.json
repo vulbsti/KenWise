@@ -3,15 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "KenWise: a personal AI assistant that understands you, keeps everything organised in one place, has context across everything without bloat, and remembers like a person, not a list of facts",
+  "description": "KenWise: personal chief-of-staff managing persistent specialized agents and external bots",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/vulbsti/KenWise.git"
   },
   "scripts": {
-    "test": "node --test apps/daemon/tests/*.test.mjs",
-    "start": "node apps/daemon/server.mjs",
+    "test": "node --test apps/engine/tests/*.test.mjs",
+    "start": "node apps/engine/server.mjs",
+    "engine": "node apps/engine/server.mjs",
+    "desktop": "npm --prefix apps/desktop start",
+    "protocol:generate": "node packages/protocol/scripts/generate.mjs",
+    "protocol:check": "node packages/protocol/scripts/generate.mjs --check",
     "openclaw:image": "sh -c 'cli=\"${EV_CONTAINER_CLI:-}\"; if [ -z \"$cli\" ]; then if command -v docker >/dev/null 2>&1; then cli=docker; elif command -v podman >/dev/null 2>&1; then cli=podman; else cli=docker; fi; fi; exec \"$cli\" build -t \"${EV_OPENCLAW_IMAGE:-ev-openclaw}\" docker/openclaw'",
     "verify": "node verify/run.mjs",
     "qa": "node scripts/run-qa-scenarios.mjs",

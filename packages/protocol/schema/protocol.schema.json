@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KenWiseProtocol",
+  "version": "1.0.0",
+  "enums": {
+    "AgentArchetype": [
+      "openclaw_disposable",
+      "openclaw_specialist",
+      "external_a2a",
+      "external_webhook"
+    ],
+    "AgentStatus": [
+      "idle",
+      "running",
+      "paused",
+      "retiring"
+    ],
+    "NodeMode": [
+      "dedicated",
+      "personal_sandbox"
+    ],
+    "RunStatus": [
+      "queued",
+      "running",
+      "paused_offline",
+      "reviewing",
+      "completed",
+      "held",
+      "failed"
+    ],
+    "ApprovalStatus": [
+      "pending",
+      "approved",
+      "dismissed",
+      "expired"
+    ],
+    "ApprovalTier": [
+      "tier1_confirm",
+      "tier2_standing"
+    ],
+    "MessageRole": [
+      "user",
+      "kenwise",
+      "agent",
+      "system"
+    ]
+  },
+  "models": {
+    "NodeStatus": {
+      "required": ["nodeId", "name", "mode", "online", "lastSeenAt"],
+      "fields": {
+        "nodeId": "string",
+        "name": "string",
+        "mode": "NodeMode",
+        "online": "boolean",
+        "lastSeenAt": "string"
+      }
+    },
+    "AgentRecord": {
+      "required": ["agentId", "name", "archetype", "status", "version", "pendingEvolution"],
+      "fields": {
+        "agentId": "string",
+        "name": "string",
+        "archetype": "AgentArchetype",
+        "status": "AgentStatus",
+        "nodeId": "string?",
+        "version": "int",
+        "pendingEvolution": "boolean"
+      }
+    },
+    "RunRecord": {
+      "required": ["runId", "taskId", "agentId", "status", "startedAt"],
+      "fields": {
+        "runId": "string",
+        "taskId": "string",
+        "agentId": "string",
+        "nodeId": "string?",
+        "status": "RunStatus",
+        "title": "string?",
+        "startedAt": "string",
+        "endedAt": "string?"
+      }
+    },
+    "ApprovalCard": {
+      "required": ["approvalId", "tier", "status", "title", "summary", "createdAt"],
+      "fields": {
+        "approvalId": "string",
+        "runId": "string?",
+        "agentId": "string?",
+        "tier": "ApprovalTier",
+        "status": "ApprovalStatus",
+        "title": "string",
+        "summary": "string",
+        "previewDiff": "string?",
+        "createdAt": "string",
+        "resolvedAt": "string?"
+      }
+    },
+    "MessageRecord": {
+      "required": ["messageId", "conversationId", "role", "text", "createdAt"],
+      "fields": {
+        "messageId": "string",
+        "conversationId": "string",
+        "role": "MessageRole",
+        "text": "string",
+        "createdAt": "string"
+      }
+    },
+    "EngineEventEnvelope": {
+      "required": ["seq", "type", "at"],
+      "fields": {
+        "seq": "int",
+        "type": "string",
+        "at": "string",
+        "message": "MessageRecord?",
+        "run": "RunRecord?",
+        "approval": "ApprovalCard?",
+        "node": "NodeStatus?",
+        "agent": "AgentRecord?"
+      }
+    }
+  }
+}

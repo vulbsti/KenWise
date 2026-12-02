@@ -23,6 +23,7 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
+      - run: npm run protocol:check
       - run: npm test
       - run: npm run verify
       - name: Installer and kenwise command
