@@ -253,6 +253,9 @@ export class ApprovalManager {
     let diff = previewDiff !== null && previewDiff !== undefined ? String(previewDiff) : null;
 
     if (kind === "file_patch") {
+      if (typeof data.content !== "string" && typeof data.newContent === "string") {
+        data.content = data.newContent;
+      }
       if (typeof data.content !== "string") {
         throw codedError("INVALID_APPROVAL", "file_patch requires payload.content string", { statusCode: 400 });
       }

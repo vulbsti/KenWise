@@ -676,7 +676,7 @@ async function handleV1ControlPlane(request, response, url) {
       summary: body.summary,
       targetPath: body.targetPath ?? null,
       previewDiff: body.previewDiff ?? null,
-      payload: body.payload ?? {},
+      payload: body.payload ?? (body.content !== undefined ? { content: body.content } : body.newContent !== undefined ? { content: body.newContent } : {}),
       expiresAt: body.expiresAt ?? null,
     });
     return json(response, 201, { approval });
@@ -761,6 +761,111 @@ async function handleV1ControlPlane(request, response, url) {
     });
     return json(response, 200, result);
   }
+  if (method === "GET" && pathname === "/api/v1/memory/index") {
+    return json(response, 200, { path: "INDEX.md", content: activeMemory.index(), files: activeMemory.listFiles() });
+  }
+  if (pathname === "/api/v1/memory/file") {
+    if (method === "GET") {
+      const relPath = url.searchParams.get("path");
+      if (!relPath) throw Object.assign(new Error("path query parameter is required"), { statusCode: 400, code: "INVALID_MEMORY_PATH" });
+      const file = activeMemory.read(relPath);
+      const includeHistory = url.searchParams.get("history") === "1";
+      return json(response, 200, {
+        ...file,
+        ...(includeHistory ? { history: activeMemory.history(relPath, { includeDiff: url.searchParams.get("diff") === "1" }) } : {})
+      });
+    }
+    if (method === "PUT" || method === "POST") {
+      const body = await readJson(request);
+      const result = activeMemory.write(body.path, body.content, {
+        rationale: body.rationale ?? null,
+        updateIndex: body.updateIndex !== false
+      });
+      return json(response, 200, result);
+    }
+    if (method === "DELETE") {
+      const relPath = url.searchParams.get("path");
+      if (!relPath) throw Object.assign(new Error("path query parameter is required"), { statusCode: 400, code: "INVALID_MEMORY_PATH" });
+      const result = activeMemory.remove(relPath, { rationale: url.searchParams.get("rationale") ?? null });
+      return json(response, 200, result);
+    }
+  }
+  if (pathname === "/api/v1/memory/archive/search") {
+    if (method === "GET") {
+      const { archiveRetriever } = await ensureArchive();
+      const result = await archiveRetriever.search({
+        mode: url.searchParams.get("mode") || undefined,
+        query: url.searchParams.get("q") ?? "",
+        conversationFrame: url.searchParams.get("frame") ?? "",
+        from: url.searchParams.get("from") || null,
+        to: url.searchParams.get("to") || null,
+        scope: url.searchParams.get("scope") || null,
+        kind: url.searchParams.get("kind") || null,
+        limit: url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : undefined,
+        includeEvents: url.searchParams.get("events") === "1"
+      });
+      return json(response, 200, result);
+    }
+    if (method === "POST") {
+      const body = await readJson(request);
+      const { archiveRetriever } = await ensureArchive();
+      const result = await archiveRetriever.search({
+        mode: body.mode || undefined,
+        query: body.query ?? "",
+        conversationFrame: body.conversationFrame ?? "",
+        from: body.from ?? null,
+        to: body.to ?? null,
+        scope: body.scope ?? null,
+        kind: body.kind ?? null,
+        conversationId: body.conversationId ?? null,
+        includeEvents: Boolean(body.includeEvents),
+        limit: body.limit,
+        maxHops: body.maxHops
+      });
+      return json(response, 200, result);
+    }
+  }
+  if (method === "GET" && pathname === "/api/v1/agents") {
+    return json(response, 200, { agents: agentRegistry.list() });
+  }
+  if (method === "POST" && pathname === "/api/v1/agents") {
+    const body = await readJson(request);
+    const agent = agentRegistry.create({
+      agentId: body.agentId ?? body.agent_id,
+      name: body.name,
+      archetype: body.archetype ?? "openclaw_specialist",
+      description: body.description,
+      soul: body.soul,
+      userBrief: body.userBrief ?? body.user_brief,
+      skills: body.skills,
+      config: body.config,
+      nodeId: body.nodeId ?? null
+    });
+    return json(response, 201, { agent });
+  }
+  const agentMatch = /^\/api\/v1\/agents\/([^/]+)(?:\/(evolutions|evolve|revert))?$/.exec(pathname);
+  if (agentMatch) {
+    const agentId = decodeURIComponent(agentMatch[1]);
+    const sub = agentMatch[2] ?? null;
+    if (method === "GET" && !sub) {
+      const agent = agentRegistry.get(agentId);
+      if (!agent) throw Object.assign(new Error(`No agent "${agentId}"`), { statusCode: 404, code: "AGENT_NOT_FOUND" });
+      return json(response, 200, { agent, context: agentRegistry.readSpecialistContext(agentId) });
+    }
+    if (method === "GET" && sub === "evolutions") {
+      const includeDiff = url.searchParams.get("diff") === "1";
+      return json(response, 200, { evolutions: agentRegistry.evolutionHistory(agentId, { includeDiff }) });
+    }
+    if (method === "POST" && sub === "evolve") {
+      const body = await readJson(request);
+      const evolution = agentRegistry.queueEvolution(agentId, { rationale: body.rationale, files: body.files });
+      return json(response, 201, { evolution });
+    }
+    if (method === "POST" && sub === "revert") {
+      const body = await readJson(request);
+      return json(response, 200, agentRegistry.revertEvolution(agentId, String(body.evolutionId ?? "")));
+    }
+  }
   return false;
 }
 
@@ -824,22 +929,6 @@ async function handleApi(request, response, url) {
   }
   if (request.method === "GET" && url.pathname === "/api/assistant/stream") {
     return openStream(request, response, safeConversation(url));
-  }
-  if (request.method === "POST" && url.pathname === "/api/assistant/connections/github/verify") {
-    const body = await readJson(request);
-    const resourceRef = githubStandingConnector.normalizeResourceRef(String(body.resourceRef ?? ""));
-    const observation = await githubStandingConnector.read({ resourceRef });
-    return json(response, 200, {
-      connection: { provider: "github", mode: "read_only", credentialLocation: "trusted-host", writesAllowed: false },
-      source: {
-        resourceRef,
-        sourceRevision: observation.sourceRevision,
-        title: observation.payload.pullRequest.title,
-        state: observation.payload.pullRequest.state,
-        updatedAt: observation.payload.pullRequest.updatedAt,
-        url: observation.payload.pullRequest.url
-      }
-    });
   }
   if (url.pathname.startsWith("/api/assistant/setup")) return handleSetup(request, response, url);
   if (request.method === "GET" && url.pathname === "/api/assistant/tasks") {
@@ -1043,121 +1132,22 @@ async function handleApi(request, response, url) {
     const { intent, ...saved } = message;
     return json(response, replayed ? 200 : 202, { replayed, message: { ...saved, status: "received" } });
   }
-  if (request.method === "GET" && url.pathname === "/api/v1/memory/index") {
-    return json(response, 200, { path: "INDEX.md", content: activeMemory.index(), files: activeMemory.listFiles() });
-  }
-  if (url.pathname === "/api/v1/memory/file") {
-    if (request.method === "GET") {
-      const relPath = url.searchParams.get("path");
-      if (!relPath) throw Object.assign(new Error("path query parameter is required"), { statusCode: 400, code: "INVALID_MEMORY_PATH" });
-      const file = activeMemory.read(relPath);
-      const includeHistory = url.searchParams.get("history") === "1";
-      return json(response, 200, {
-        ...file,
-        ...(includeHistory ? { history: activeMemory.history(relPath, { includeDiff: url.searchParams.get("diff") === "1" }) } : {})
-      });
-    }
-    if (request.method === "PUT" || request.method === "POST") {
-      const body = await readJson(request);
-      const result = activeMemory.write(body.path, body.content, {
-        rationale: body.rationale ?? null,
-        updateIndex: body.updateIndex !== false
-      });
-      return json(response, 200, result);
-    }
-    if (request.method === "DELETE") {
-      const relPath = url.searchParams.get("path");
-      if (!relPath) throw Object.assign(new Error("path query parameter is required"), { statusCode: 400, code: "INVALID_MEMORY_PATH" });
-      const result = activeMemory.remove(relPath, { rationale: url.searchParams.get("rationale") ?? null });
-      return json(response, 200, result);
-    }
-  }
-  if (url.pathname === "/api/v1/memory/archive/search") {
-    if (request.method === "GET") {
-      const { archiveRetriever } = await ensureArchive();
-      const result = await archiveRetriever.search({
-        mode: url.searchParams.get("mode") || undefined,
-        query: url.searchParams.get("q") ?? "",
-        conversationFrame: url.searchParams.get("frame") ?? "",
-        from: url.searchParams.get("from") || null,
-        to: url.searchParams.get("to") || null,
-        scope: url.searchParams.get("scope") || null,
-        kind: url.searchParams.get("kind") || null,
-        limit: url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : undefined,
-        includeEvents: url.searchParams.get("events") === "1"
-      });
-      return json(response, 200, result);
-    }
-    if (request.method === "POST") {
-      const body = await readJson(request);
-      const { archiveRetriever } = await ensureArchive();
-      const result = await archiveRetriever.search({
-        mode: body.mode || undefined,
-        query: body.query ?? "",
-        conversationFrame: body.conversationFrame ?? "",
-        from: body.from ?? null,
-        to: body.to ?? null,
-        scope: body.scope ?? null,
-        kind: body.kind ?? null,
-        conversationId: body.conversationId ?? null,
-        includeEvents: Boolean(body.includeEvents),
-        limit: body.limit,
-        maxHops: body.maxHops
-      });
-      return json(response, 200, result);
-    }
-  }
-  if (request.method === "GET" && url.pathname === "/api/v1/agents") {
-    return json(response, 200, { agents: agentRegistry.list() });
-  }
-  if (request.method === "POST" && url.pathname === "/api/v1/agents") {
-    const body = await readJson(request);
-    const agent = agentRegistry.create({
-      agentId: body.agentId ?? body.agent_id,
-      name: body.name,
-      archetype: body.archetype ?? "openclaw_specialist",
-      description: body.description,
-      soul: body.soul,
-      userBrief: body.userBrief ?? body.user_brief,
-      skills: body.skills,
-      config: body.config,
-      nodeId: body.nodeId ?? null
-    });
-    return json(response, 201, { agent });
-  }
-  const agentMatch = /^\/api\/v1\/agents\/([^/]+)(?:\/(evolutions|evolve|revert))?$/.exec(url.pathname);
-  if (agentMatch) {
-    const agentId = decodeURIComponent(agentMatch[1]);
-    const sub = agentMatch[2] ?? null;
-    if (request.method === "GET" && !sub) {
-      const agent = agentRegistry.get(agentId);
-      if (!agent) throw Object.assign(new Error(`No agent "${agentId}"`), { statusCode: 404, code: "AGENT_NOT_FOUND" });
-      return json(response, 200, { agent, context: agentRegistry.readSpecialistContext(agentId) });
-    }
-    if (request.method === "GET" && sub === "evolutions") {
-      const includeDiff = url.searchParams.get("diff") === "1";
-      return json(response, 200, { evolutions: agentRegistry.evolutionHistory(agentId, { includeDiff }) });
-    }
-    if (request.method === "POST" && sub === "evolve") {
-      const body = await readJson(request);
-      const evolution = agentRegistry.queueEvolution(agentId, { rationale: body.rationale, files: body.files });
-      return json(response, 201, { evolution });
-    }
-    if (request.method === "POST" && sub === "revert") {
-      const body = await readJson(request);
-      return json(response, 200, agentRegistry.revertEvolution(agentId, String(body.evolutionId ?? "")));
-    }
-  }
   return false;
 }
 
 const contentTypes = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml" };
+const HTML_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 async function serveStatic(response, url) {
   const pathname = url.pathname === "/" ? "assistant.html" : normalize(url.pathname.slice(1));
   if (pathname.startsWith("..")) throw Object.assign(new Error("Invalid path"), { statusCode: 400 });
   try {
     const body = await readFile(join(rendererRoot, pathname));
-    response.writeHead(200, { "Content-Type": contentTypes[extname(pathname)] ?? "application/octet-stream", "Cache-Control": "no-store" });
+    const ext = extname(pathname);
+    response.writeHead(200, {
+      "Content-Type": contentTypes[ext] ?? "application/octet-stream",
+      "Cache-Control": "no-store",
+      ...(ext === ".html" ? { "Content-Security-Policy": HTML_CSP } : {})
+    });
     response.end(body);
   } catch (error) {
     if (error.code === "ENOENT") return json(response, 404, { error: "Not found" });
@@ -1266,5 +1256,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     }
     store.close();
     server.close(() => process.exit(0));
+    server.closeAllConnections?.();
+    setTimeout(() => process.exit(0), 2_500).unref?.();
   });
 }

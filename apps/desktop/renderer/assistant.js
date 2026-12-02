@@ -17,6 +17,7 @@ const elements = {
   openControl: $("open-control"),
   approvalsList: $("approvals-list"),
   nodesList: $("nodes-list"),
+  agentsList: $("agents-list"),
   controlStatus: $("control-status"),
   engineStatusBadge: $("engine-status-badge"),
   railWork: $("rail-work"),
@@ -2133,8 +2134,15 @@ function takeApprovals(list = [], { notify = false } = {}) {
   renderControl();
 }
 
+let registeredAgents = [];
+
 function takeNodes(list = []) {
   pairedNodes = Array.isArray(list) ? list : [];
+  renderControl();
+}
+
+function takeAgents(list = []) {
+  registeredAgents = Array.isArray(list) ? list : [];
   renderControl();
 }
 
@@ -2171,17 +2179,32 @@ function renderControl() {
         <span class="state ${node.online ? "node-online" : "node-offline"}"><span class="dot"></span>${node.online ? "Online" : "Offline"}</span>
       </div>`).join("")
     : `<div class="row"><div class="row-m"><span class="row-s">No paired execution nodes yet.</span></div></div>`;
+
+  if (elements.agentsList) {
+    elements.agentsList.innerHTML = registeredAgents.length
+      ? registeredAgents.map((agent) => `
+        <div class="row">
+          <div class="row-m">
+            <span class="row-t">${escapeHtml(agent.name)}</span>
+            <span class="row-s">${escapeHtml(agent.agentId)} · v${escapeHtml(String(agent.version))}${agent.pendingEvolution ? " · evolution queued" : ""}</span>
+          </div>
+          <span class="state ${agent.status === "running" ? "node-online" : "node-offline"}"><span class="dot"></span>${escapeHtml(agent.status)}</span>
+        </div>`).join("")
+      : `<div class="row"><div class="row-m"><span class="row-s">No persistent specialists yet.</span></div></div>`;
+  }
 }
 
 async function loadControl() {
   try {
-    const [approvalsRes, nodesRes] = await Promise.all([
+    const [approvalsRes, nodesRes, agentsRes] = await Promise.all([
       fetch("/api/v1/approvals?status=pending", { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))),
       fetch("/api/v1/nodes", { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))),
+      fetch("/api/v1/agents", { cache: "no-store" }).then((r) => r.ok ? r.json() : { agents: [] }),
     ]);
     elements.controlStatus.textContent = "";
     takeApprovals(approvalsRes.approvals ?? [], { notify: false });
     takeNodes(nodesRes.nodes ?? []);
+    takeAgents(agentsRes.agents ?? []);
   } catch (error) {
     elements.controlStatus.textContent = `Could not load control state: ${error.message}`;
   }

@@ -117,13 +117,13 @@ test("Diff & Apply: previews diff, atomically patches on approval, and rejects p
       payload: { content: "pwned" },
     }), { code: "PATH_ESCAPE" });
 
-    // Valid file_patch generates a diff preview and does not write before approval.
+    // Valid file_patch generates a diff preview and does not write before approval (supports content or newContent).
     const card = approvals.propose({
       kind: "file_patch",
       title: "Update notes",
       summary: "Replace world with KenWise",
       targetPath: targetFile,
-      payload: { content: "hello\nKenWise\n" },
+      payload: { newContent: "hello\nKenWise\n" },
     });
     assert.match(card.previewDiff, /-world/);
     assert.match(card.previewDiff, /\+KenWise/);

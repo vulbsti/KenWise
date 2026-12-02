@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, ipcMain, Menu, Notification, shell } from "electron";
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,6 +12,32 @@ let engineProcess = null;
 let mainWindow = null;
 let engineUrl = null;
 let engineMode = "local";
+
+function readEnvSetting(key, fallback) {
+  if (process.env[key]) return process.env[key];
+  const envPath = join(projectRoot, ".env");
+  if (!existsSync(envPath)) return fallback;
+  const line = readFileSync(envPath, "utf8").split(/\r?\n/).find((l) => new RegExp(`^\\s*${key}\\s*=`).test(l));
+  if (!line) return fallback;
+  return line.replace(/^\s*[^=]+=\s*/, "").replace(/^['"]|['"]$/g, "").trim() || fallback;
+}
+
+async function existingLocalEngineUrl() {
+  const host = readEnvSetting("EV_HOST", "127.0.0.1");
+  const port = Number(readEnvSetting("EV_PORT", "4317")) || 4317;
+  const rawData = readEnvSetting("EV_DATA_DIR", join(projectRoot, "data"));
+  const dataDir = resolve(projectRoot, rawData);
+  const tokenPath = join(dataDir, "api-token");
+  if (!existsSync(tokenPath)) return null;
+  try {
+    const res = await fetch(`http://${host}:${port}/api/health`, { signal: AbortSignal.timeout(1200) });
+    if (!res.ok) return null;
+    const token = readFileSync(tokenPath, "utf8").trim();
+    return `http://${host}:${port}/${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+  } catch {
+    return null;
+  }
+}
 
 function remoteEngineUrl() {
   const raw = process.env.KENWISE_ENGINE_URL?.trim();
@@ -32,7 +59,8 @@ function sanitizedEngineOrigin() {
 
 function startLocalEngine() {
   return new Promise((resolveUrl, reject) => {
-    const child = spawn(process.execPath, [engineEntry], {
+    const nodeBin = process.env.KENWISE_NODE_BIN || "node";
+    const child = spawn(nodeBin, [engineEntry], {
       cwd: projectRoot,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -147,6 +175,7 @@ function createWindow(url) {
     minHeight: 540,
     title: "KenWise",
     backgroundColor: "#0e1014",
+    autoHideMenuBar: process.platform !== "darwin",
     webPreferences: {
       preload: join(desktopDir, "preload.cjs"),
       contextIsolation: true,
@@ -176,7 +205,7 @@ app.whenReady().then(async () => {
   try {
     const remote = remoteEngineUrl();
     engineMode = remote ? "remote" : "local";
-    engineUrl = remote ?? await startLocalEngine();
+    engineUrl = remote ?? await existingLocalEngineUrl() ?? await startLocalEngine();
     registerIpc();
     buildAppMenu();
     mainWindow = createWindow(engineUrl);

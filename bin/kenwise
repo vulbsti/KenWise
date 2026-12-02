@@ -39,7 +39,7 @@ url() {
 open_desktop() {
   local electron="$KENWISE_HOME/apps/desktop/node_modules/.bin/electron"
   if [ -x "$electron" ]; then
-    KENWISE_ENGINE_URL="$1" exec "$electron" "$KENWISE_HOME/apps/desktop"
+    KENWISE_ENGINE_URL="$1" exec node "$KENWISE_HOME/apps/desktop/launch.mjs"
   fi
   echo "KenWise desktop dependencies are not installed yet." >&2
   echo "Run: npm --prefix \"$KENWISE_HOME/apps/desktop\" install" >&2

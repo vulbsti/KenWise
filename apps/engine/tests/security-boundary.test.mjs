@@ -126,7 +126,11 @@ test("on the person's computer an agent reads the home, never its secrets or Ken
     const writable = (list) => list.filter((mount) => mount.type === "bind" && !mount.readonly).map((mount) => mount.dst);
     const before = mounts(files.forTask(task));
     assert.ok(before.some((mount) => mount.type === "bind" && mount.dst === home && mount.readonly), "the home is not shown read-only");
-    for (const secret of [".ssh", "kenwise/data"]) assert.ok(before.some((mount) => mount.type === "tmpfs" && mount.dst === join(home, secret)), `${secret} is not hidden`);
+    for (const secret of [".ssh", "kenwise/data"]) {
+      const hidden = before.find((mount) => mount.type === "tmpfs" && mount.dst === join(home, secret));
+      assert.ok(hidden, `${secret} is not hidden`);
+      assert.equal(hidden["tmpfs-mode"], "0555", `${secret} tmpfs must be empty read-only yet traversable for non-root child bind mounts`);
+    }
     for (const secretFile of [".netrc", ".env", "proj/site/.env", "proj/other/secret.env"]) {
       assert.ok(before.some((mount) => mount.src === "/dev/null" && mount.dst === join(home, secretFile)), `${secretFile} is not hidden in read-only home`);
     }

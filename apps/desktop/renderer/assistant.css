@@ -549,7 +549,7 @@ body { background: #0a0d13; }
 /* Approvals & Paired Nodes drawer */
 .ev.sheet-control .scrim { display: block; }
 .ev.sheet-control .sh-control { display: flex; }
-.ev .sh-control { width: min(540px, calc(100% - 24px)); }
+.ev .sh-control { width: min(540px, calc(100% - 24px)); background: color-mix(in oklch, var(--bg, #0e1014) 88%, transparent); backdrop-filter: blur(28px) saturate(1.2); }
 .ev .control-h { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ev .engine-pill { font-size: 11px; color: var(--ink2); }
 .ev #control-status:empty { display: none; }
