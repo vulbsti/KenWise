@@ -9,6 +9,7 @@ import { loadDotEnv } from "./lib/env.mjs";
 import { openStore } from "./lib/store.mjs";
 import { AssistantSupervisor } from "./lib/assistant-supervisor.mjs";
 import { AssistantWorkerService } from "./lib/assistant-worker-service.mjs";
+import { AgentRegistry } from "./lib/agent-registry.mjs";
 import { executionPrompt, workBrief } from "./lib/ev-work-prompts.mjs";
 import { takeTurn, taskUpdate, turnPrompt } from "./lib/ev-main-agent.mjs";
 import { createTurn, lookups, workState } from "./lib/ev-tools.mjs";
@@ -91,7 +92,8 @@ const approvals = new ApprovalManager({
   allowedRoots: () => [workFolder, assistantWorkerRoot, ...files.settings().grants.map((grant) => grant.path)]
 });
 const nodeManager = new NodeManager({ store }).start();
-const assistantWorkers = new AssistantWorkerService({ supervisor: assistantSupervisor, workerRoot: assistantWorkerRoot, onTaskSettled: postTaskUpdate, relay: modelRelay, accountWait: workerAccountWait, models: modelGuide, files });
+const agentRegistry = new AgentRegistry({ store, agentsRoot: join(dataRoot, "agents") });
+const assistantWorkers = new AssistantWorkerService({ supervisor: assistantSupervisor, workerRoot: assistantWorkerRoot, onTaskSettled: postTaskUpdate, relay: modelRelay, accountWait: workerAccountWait, models: modelGuide, files, agents: agentRegistry });
 async function filesChanged(grant, how) {
   const shown = grant.path === files.home ? "~" : grant.path.startsWith(`${files.home}/`) ? `~/${grant.path.slice(files.home.length + 1)}` : grant.path;
   for (const taskId of [...assistantWorkers.activeRuns.keys()]) {
@@ -293,7 +295,13 @@ function postTaskUpdate(task) {
   store.recordUpdate({ conversationId, key: `settled:${task.taskId}:${task.revision}`, content, workId: task.taskId });
 }
 
-function newWork({ taskId, conversationId, message, title, request, notes = [], model = null }) {
+function agentsRoster() {
+  const list = agentRegistry.list();
+  if (!list.length) return "";
+  return list.map((a) => `- ${a.agentId} (${a.name}, ${a.archetype}, v${a.version}, ${a.status}${a.pendingEvolution ? ", evolution queued" : ""}): ${a.description || "persistent specialist"}`).join("\n");
+}
+
+function newWork({ taskId, conversationId, message, title, request, agentId = null, notes = [], model = null }) {
   const known = memoryView(assistantMemory, assistantOwnerId, { audience: "agents", notes });
   const forReview = memoryView(assistantMemory, assistantOwnerId, { audience: "reviewer", notes });
   const guidance = [...new Map([...known.claims, ...forReview.claims].map((claim) => [claim.claimId, claim])).values()];
@@ -302,6 +310,13 @@ function newWork({ taskId, conversationId, message, title, request, notes = [], 
   const manifest = assistantMemory.buildContextManifest({
     ownerId: assistantOwnerId, taskId, conversationId, scope: "global", claimRevisionIds, sourceIds, tokenBudget: 0
   });
+  const specialist = agentId ? agentRegistry.get(agentId) : null;
+  const specialistSection = specialist?.archetype === "openclaw_specialist"
+    ? [
+        `# Persistent specialist identity (${specialist.agentId}, v${specialist.version})`,
+        `Your persistent specialist directory is ${specialist.dir}. Read ${specialist.dir}/AGENTS.md, SOUL.md, USER.md, MEMORY.md, and any skills/*/SKILL.md before starting, keep durable domain assets in ${specialist.dir}/workspace, and record what worked or failed in ${specialist.dir}/MEMORY.md.`
+      ]
+    : [];
   const literalAsk = message.content;
   const context = [
     "# EV delegated goal",
@@ -309,6 +324,7 @@ function newWork({ taskId, conversationId, message, title, request, notes = [], 
     `Current UTC time: ${new Date().toISOString()}`,
     nowLine(),
     `Context manifest: ${manifest.manifestId}`,
+    ...specialistSection,
     ...(process.env.EV_OPENCLAW_SANDBOX !== "host" ? [] : [`Local project directory: ${resolve(projectRoot, "..")} (a place to inspect for project requests, not an authoritative status or complete personal portfolio)`]),
     "Use this task workspace for files and temporary installs. You may use OpenClaw's tools to fulfill the user's request.",
     "The brief is the task. Make reasonable reversible assumptions, and identify them in the result.",
@@ -321,7 +337,7 @@ function newWork({ taskId, conversationId, message, title, request, notes = [], 
     "# EV's brief",
     request
   ].join("\n\n");
-  const metadata = { conversationId, title, sourceRequest: request, literalAsk, contextManifestId: manifest.manifestId, reviewerMemory: forReview.text, briefed: true, ...(model ? { model } : {}) };
+  const metadata = { conversationId, title, sourceRequest: request, literalAsk, contextManifestId: manifest.manifestId, reviewerMemory: forReview.text, briefed: true, ...(agentId ? { agentId } : {}), ...(model ? { model } : {}) };
   return assistantWorkers.newTask({
     taskId, capability: "openclaw-general-v1", layout: "shared", context, metadata,
     prompt: executionPrompt({ request, brief: workBrief(metadata) })
@@ -342,12 +358,13 @@ async function handleItem(item) {
     newWork: (spec) => newWork({ ...spec, conversationId, message }),
     models: modelGuide,
     files,
+    agents: agentRegistry,
     regroup: (note) => { void threadsEngine.regroup({ why: "asked", note }); }
   });
   let closing;
   try {
     ({ text: closing } = await takeTurn({
-      prompt: turnPrompt({ portrait: portraitView(store), profile: memoryView(assistantMemory, assistantOwnerId, { audience: "ev" }).text, history: historyView(assistantMemory), recent: recentConversation(conversationId, message.sequence), work, models: modelGuide.text(), files: files.picture(), message: message.content }),
+      prompt: turnPrompt({ portrait: portraitView(store), profile: memoryView(assistantMemory, assistantOwnerId, { audience: "ev" }).text, history: historyView(assistantMemory), recent: recentConversation(conversationId, message.sequence), work, agents: agentsRoster(), models: modelGuide.text(), files: files.picture(), message: message.content }),
       run: turn.run,
       session: sessionHeader(`ev:${message.messageId}`),
       conversationId
@@ -997,6 +1014,47 @@ async function handleApi(request, response, url) {
     const { intent, ...saved } = message;
     return json(response, replayed ? 200 : 202, { replayed, message: { ...saved, status: "received" } });
   }
+  if (request.method === "GET" && url.pathname === "/api/v1/agents") {
+    return json(response, 200, { agents: agentRegistry.list() });
+  }
+  if (request.method === "POST" && url.pathname === "/api/v1/agents") {
+    const body = await readJson(request);
+    const agent = agentRegistry.create({
+      agentId: body.agentId ?? body.agent_id,
+      name: body.name,
+      archetype: body.archetype ?? "openclaw_specialist",
+      description: body.description,
+      soul: body.soul,
+      userBrief: body.userBrief ?? body.user_brief,
+      skills: body.skills,
+      config: body.config,
+      nodeId: body.nodeId ?? null
+    });
+    return json(response, 201, { agent });
+  }
+  const agentMatch = /^\/api\/v1\/agents\/([^/]+)(?:\/(evolutions|evolve|revert))?$/.exec(url.pathname);
+  if (agentMatch) {
+    const agentId = decodeURIComponent(agentMatch[1]);
+    const sub = agentMatch[2] ?? null;
+    if (request.method === "GET" && !sub) {
+      const agent = agentRegistry.get(agentId);
+      if (!agent) throw Object.assign(new Error(`No agent "${agentId}"`), { statusCode: 404, code: "AGENT_NOT_FOUND" });
+      return json(response, 200, { agent, context: agentRegistry.readSpecialistContext(agentId) });
+    }
+    if (request.method === "GET" && sub === "evolutions") {
+      const includeDiff = url.searchParams.get("diff") === "1";
+      return json(response, 200, { evolutions: agentRegistry.evolutionHistory(agentId, { includeDiff }) });
+    }
+    if (request.method === "POST" && sub === "evolve") {
+      const body = await readJson(request);
+      const evolution = agentRegistry.queueEvolution(agentId, { rationale: body.rationale, files: body.files });
+      return json(response, 201, { evolution });
+    }
+    if (request.method === "POST" && sub === "revert") {
+      const body = await readJson(request);
+      return json(response, 200, agentRegistry.revertEvolution(agentId, String(body.evolutionId ?? "")));
+    }
+  }
   return false;
 }
 
@@ -1065,7 +1123,16 @@ const server = createServer(async (request, response) => {
       INVALID_COMMAND_ID: 400,
       CONNECTION_NOT_FOUND: 404,
       CONNECTION_FROM_ENVIRONMENT: 409,
-      INVALID_REACTION: 400
+      INVALID_REACTION: 400,
+      AGENT_NOT_FOUND: 404,
+      AGENT_EXISTS: 409,
+      SPECIALIST_BUSY: 409,
+      INVALID_AGENT_ID: 400,
+      INVALID_ARCHETYPE: 400,
+      INVALID_EVOLUTION_PATH: 400,
+      INVALID_EVOLUTION: 400,
+      EVOLUTION_NOT_SUPPORTED: 400,
+      EVOLUTION_NOT_REVERTIBLE: 409
     }[error.code];
     if (!response.headersSent) json(response, error.statusCode ?? codedStatus ?? 500, { error: error.message, code: error.code ?? null });
     else response.end();

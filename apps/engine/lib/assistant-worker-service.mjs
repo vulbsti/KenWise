@@ -157,7 +157,8 @@ export class AssistantWorkerService {
     relay = null,
     accountWait = () => null,
     models = null,
-    files = null
+    files = null,
+    agents = null
   }) {
     if (!supervisor) throw codedError("INVALID_SERVICE", "supervisor is required");
     if (typeof workerRoot !== "string" || !workerRoot) throw codedError("INVALID_SERVICE", "workerRoot is required");
@@ -180,6 +181,8 @@ export class AssistantWorkerService {
     this.accountWait = accountWait;
     this.models = models;
     this.files = files;
+    this.agents = agents;
+    this.specialistWaiters = new Map();
     this.activeRuns = new Map();
     this.reviewer = reviewer;
     this.maxConcurrentWorkers = Math.max(1, Math.min(8, Number(maxConcurrentWorkers) || 3));
@@ -189,15 +192,21 @@ export class AssistantWorkerService {
     this.queueSequence = 0;
     this.started = false;
     this.stopping = false;
-    this.adapterFactory = adapterFactory ?? (({ task, workspacePath, sessionDir }) => new OpenClawWorkerAdapter({
-      taskId: task.taskId, workspacePath, sessionDir, stallMs: this.stallMs, homeDir: this._home(task.taskId), relay: this.relay,
-      ...(this.models ? { model: this.models.forWork(task) } : {}),
-      sandbox: this.openClawSandbox && {
-        ...this.openClawSandbox,
-        mountRoot: task.input.sharedWorkspace ? resolve(this.workspaceRoot, dirname(task.input.sharedWorkspace)) : workspacePath,
-        files: this.files ? () => this.files.forTask(task) : null
-      }
-    }));
+    this.adapterFactory = adapterFactory ?? (({ task, workspacePath, sessionDir }) => {
+      const agentId = task.input.metadata?.agentId ?? null;
+      const specialist = agentId && this.agents ? this.agents.get(agentId) : null;
+      const specialistDir = specialist?.archetype === "openclaw_specialist" ? specialist.dir : null;
+      return new OpenClawWorkerAdapter({
+        taskId: task.taskId, workspacePath, sessionDir, stallMs: this.stallMs, homeDir: this._home(task.taskId), relay: this.relay,
+        ...(this.models ? { model: this.models.forWork(task) } : {}),
+        sandbox: this.openClawSandbox && {
+          ...this.openClawSandbox,
+          mountRoot: task.input.sharedWorkspace ? resolve(this.workspaceRoot, dirname(task.input.sharedWorkspace)) : workspacePath,
+          ...(specialistDir ? { specialistDir } : {}),
+          files: this.files ? () => this.files.forTask(task) : null
+        }
+      });
+    });
   }
 
   async start() {
@@ -536,13 +545,46 @@ export class AssistantWorkerService {
     return result;
   }
 
+  async _acquireSpecialist(active, agentId) {
+    if (!agentId || !this.agents) return null;
+    while (!active.stopRequested && !active.shutdownRequested) {
+      try {
+        this.agents.beginRun(agentId, active.runId);
+        return agentId;
+      } catch (error) {
+        if (error?.code !== "SPECIALIST_BUSY") throw error;
+        await this._phase(active, `Waiting for specialist ${agentId} to finish its current run`);
+        await new Promise((resolve) => {
+          const list = this.specialistWaiters.get(agentId) ?? [];
+          list.push(resolve);
+          this.specialistWaiters.set(agentId, list);
+        });
+      }
+    }
+    return null;
+  }
+
+  _releaseSpecialist(agentId, runId) {
+    if (!agentId || !this.agents) return;
+    try { this.agents.endRun(agentId, runId); } catch {}
+    const waiters = this.specialistWaiters.get(agentId);
+    if (waiters?.length) {
+      const next = waiters.shift();
+      if (!waiters.length) this.specialistWaiters.delete(agentId);
+      next();
+    }
+  }
+
   async _runOnce(active, prompt, { reuseCompleted = true, sessionId = active.runId, budget: budgetOverride = null, phase = "Working" } = {}) {
+    const specialistId = active.task.input.metadata?.agentId ?? null;
+    const lockedAgent = await this._acquireSpecialist(active, specialistId);
+    if (specialistId && this.agents && !lockedAgent) return { status: "stopped" };
     if (active.isGeneral && this.runningWorkers >= this.maxConcurrentWorkers) await this._phase(active, "Waiting for an available agent");
     const release = await new Promise((resolve) => {
       this.workerQueue.push({ active, resolve, priority: this._priority(active), sequence: this.queueSequence++ });
       this._pumpWorkers();
     });
-    if (!release) return { status: "stopped" };
+    if (!release) { this._releaseSpecialist(lockedAgent, active.runId); return { status: "stopped" }; }
     let result;
     const runRow = randomUUID();
     let opened = false;
@@ -582,6 +624,7 @@ export class AssistantWorkerService {
       active.pendingNow = null;
       active.run = null;
       release();
+      this._releaseSpecialist(lockedAgent, active.runId);
     }
     if (result?.usage) {
       mergeUsage(active.usage, result.usage);
