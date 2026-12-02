@@ -17,10 +17,11 @@ main() {
   local repo=${KENWISE_REPO:-https://github.com/vulbsti/KenWise}
   local home=${KENWISE_HOME:-$HOME/.kenwise}
   local bin_dir=${KENWISE_BIN_DIR:-$HOME/.local/bin}
-  local need_node=22.19.0 build_image=yes place=""
+  local need_node=22.19.0 build_image=yes install_desktop="" place=""
   while [ $# -gt 0 ]; do
     case $1 in
       --no-image) build_image="" ;;
+      --desktop) install_desktop=yes ;;
       --place) place=${2:-}; shift ;;
       --place=*) place=${1#--place=} ;;
       *) fail "Unknown option: $1" ;;
@@ -70,6 +71,11 @@ main() {
 
   say "Installing KenWise's dependencies"
   (cd "$home" && npm ci --omit=dev --no-audit --no-fund --loglevel=error)
+  if [ -n "$install_desktop" ]; then
+    say "Installing Electron desktop dependencies"
+    (cd "$home" && npm --prefix apps/desktop install --no-audit --no-fund --loglevel=error)
+    ok "Electron desktop app ready"
+  fi
 
   if [ ! -f "$home/.env" ]; then
     cp "$home/.env.example" "$home/.env"

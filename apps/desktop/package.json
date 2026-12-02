@@ -5,7 +5,7 @@
   "type": "module",
   "main": "main.mjs",
   "scripts": {
-    "start": "electron ."
+    "start": "node launch.mjs"
   },
   "devDependencies": {
     "electron": "^35.0.0"

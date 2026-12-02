@@ -18,7 +18,7 @@ export const DEFAULT_HIDDEN = [
   ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".config/1Password", ".config/Bitwarden",
   "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Application Support/BraveSoftware",
   "Library/Application Support/Microsoft Edge", "Library/Safari", "Library/Cookies", "Library/Group Containers/2BUA8C4S2C.com.1password",
-  ".claude", ".claude.json", ".codex", ".config/opencode", ".local/share/opencode", ".openclaw", ".pi", ".t3",
+  ".claude", ".claude.json", ".codex", ".config/opencode", ".local/share/opencode", ".openclaw", ".pi", ".t3", ".hermes",
   ".bash_history", ".zsh_history", ".python_history", ".node_repl_history", ".local/share/fish/fish_history"
 ];
 
@@ -74,18 +74,29 @@ export function grantsFor(grants, task) {
   return grants.filter((grant) => grant.scope === "always" || (grant.scope === "work" && grant.workId === task?.taskId) || (grant.scope === "goal" && grant.goal === goal));
 }
 
-function projectSecrets(roots, { depth = 5, maxFiles = 200, maxDirs = 5_000, skipDirs = new Set() } = {}) {
+const safeDev = (path) => { try { return lstatSync(path).dev; } catch { return null; } };
+
+function projectSecrets(roots, { depth = 5, maxFiles = 200, maxDirs = 5_000, maxMs = 400, skipDirs = new Set() } = {}) {
   const found = [];
   const visited = new Set();
+  const startedAt = Date.now();
   let scanned = 0;
   for (const root of roots) {
-    if (found.length >= maxFiles || scanned >= maxDirs) break;
+    if (found.length >= maxFiles || scanned >= maxDirs || Date.now() - startedAt >= maxMs) break;
+    const rootCanonical = real(root) ?? root;
+    const rootDev = safeDev(rootCanonical);
     const queue = [[root, 0]];
     for (let index = 0; index < queue.length; index++) {
-      if (found.length >= maxFiles || scanned >= maxDirs) break;
+      if (found.length >= maxFiles || scanned >= maxDirs || Date.now() - startedAt >= maxMs) break;
       const [dir, level] = queue[index];
       const canonical = real(dir) ?? dir;
       if (visited.has(canonical) || skipDirs.has(canonical)) continue;
+      // Never cross filesystem boundaries (e.g. sshfs/gvfs/FUSE mounts under $HOME):
+      // Docker bind mounts are non-recursive, and rootful runc cannot bind-mount inside user FUSE mounts.
+      if (rootDev !== null && canonical !== rootCanonical) {
+        const dirDev = safeDev(canonical);
+        if (dirDev === null || dirDev !== rootDev) continue;
+      }
       visited.add(canonical);
       scanned++;
       let entries;
@@ -152,7 +163,7 @@ export function mountArgs({ read = [], write = [], readOnly = [], hiddenDirs = [
     ...read.flatMap((path) => bind(path, true)),
     ...write.flatMap((path) => bind(path, false)),
     ...readOnly.flatMap((path) => bind(path, true)),
-    ...hiddenDirs.flatMap((path) => ["--mount", ["type=tmpfs", field("dst", path), "tmpfs-mode=0500"].join(",")]),
+    ...hiddenDirs.flatMap((path) => ["--mount", ["type=tmpfs", field("dst", path), "tmpfs-mode=0555"].join(",")]),
     ...hiddenFiles.flatMap((path) => ["--mount", ["type=bind", "src=/dev/null", field("dst", path), "readonly"].join(",")])
   ];
 }
