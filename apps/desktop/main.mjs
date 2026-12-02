@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell } from "electron";
+import { app, BrowserWindow, clipboard, ipcMain, Menu, Notification, shell } from "electron";
 import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ const engineEntry = join(projectRoot, "apps", "engine", "server.mjs");
 let engineProcess = null;
 let mainWindow = null;
 let engineUrl = null;
+let engineMode = "local";
 
 function remoteEngineUrl() {
   const raw = process.env.KENWISE_ENGINE_URL?.trim();
@@ -18,6 +19,15 @@ function remoteEngineUrl() {
   const token = process.env.KENWISE_ENGINE_TOKEN?.trim();
   if (token && !parsed.searchParams.has("token")) parsed.searchParams.set("token", token);
   return parsed.toString();
+}
+
+function sanitizedEngineOrigin() {
+  if (!engineUrl) return null;
+  try {
+    return new URL(engineUrl).origin;
+  } catch {
+    return null;
+  }
 }
 
 function startLocalEngine() {
@@ -62,12 +72,71 @@ function startLocalEngine() {
 }
 
 function isEngineOrigin(targetUrl) {
-  if (!engineUrl) return false;
+  if (!engineUrl || !targetUrl) return false;
   try {
     return new URL(targetUrl).origin === new URL(engineUrl).origin;
   } catch {
     return false;
   }
+}
+
+function buildAppMenu() {
+  const origin = sanitizedEngineOrigin() ?? "Not connected";
+  const modeLabel = engineMode === "remote" ? "Remote Engine" : "Local Engine";
+  const template = [
+    ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+    {
+      label: "Engine",
+      submenu: [
+        { label: `${modeLabel}: ${origin}`, enabled: false },
+        { type: "separator" },
+        {
+          label: "Reconnect",
+          accelerator: "CmdOrCtrl+R",
+          click: () => { if (mainWindow && engineUrl) void mainWindow.loadURL(engineUrl); },
+        },
+        {
+          label: "Copy Engine Address",
+          enabled: Boolean(sanitizedEngineOrigin()),
+          click: () => { const addr = sanitizedEngineOrigin(); if (addr) clipboard.writeText(addr); },
+        },
+      ],
+    },
+    { role: "editMenu" },
+    { role: "viewMenu" },
+    { role: "windowMenu" },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function registerIpc() {
+  ipcMain.handle("kenwise:engine-status", (event) => {
+    if (!isEngineOrigin(event.senderFrame?.url)) return null;
+    return {
+      mode: engineMode,
+      url: sanitizedEngineOrigin(),
+      connected: Boolean(engineUrl),
+    };
+  });
+
+  ipcMain.handle("kenwise:notify-approval", (event, payload) => {
+    if (!isEngineOrigin(event.senderFrame?.url)) return { shown: false };
+    if (!Notification.isSupported()) return { shown: false };
+    const approvalId = String(payload?.approvalId ?? "").slice(0, 128);
+    const title = String(payload?.title ?? "Approval needed").trim().slice(0, 120) || "Approval needed";
+    const body = String(payload?.summary ?? "Review this Tier 1 action in KenWise.").trim().slice(0, 300);
+    const notification = new Notification({ title: `KenWise: ${title}`, body });
+    notification.on("click", () => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send("kenwise:focus-approval", approvalId);
+      }
+    });
+    notification.show();
+    return { shown: true };
+  });
 }
 
 function createWindow(url) {
@@ -105,7 +174,11 @@ function createWindow(url) {
 
 app.whenReady().then(async () => {
   try {
-    engineUrl = remoteEngineUrl() ?? await startLocalEngine();
+    const remote = remoteEngineUrl();
+    engineMode = remote ? "remote" : "local";
+    engineUrl = remote ?? await startLocalEngine();
+    registerIpc();
+    buildAppMenu();
     mainWindow = createWindow(engineUrl);
   } catch (error) {
     console.error(error?.message ?? error);

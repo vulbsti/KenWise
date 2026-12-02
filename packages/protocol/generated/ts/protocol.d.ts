@@ -6,6 +6,7 @@ export type NodeMode = "dedicated" | "personal_sandbox";
 export type RunStatus = "queued" | "running" | "paused_offline" | "reviewing" | "completed" | "held" | "failed";
 export type ApprovalStatus = "pending" | "approved" | "dismissed" | "expired";
 export type ApprovalTier = "tier1_confirm" | "tier2_standing";
+export type ApprovalDecisionAction = "approve" | "dismiss";
 export type MessageRole = "user" | "kenwise" | "agent" | "system";
 
 export interface NodeStatus {
@@ -43,11 +44,64 @@ export interface ApprovalCard {
   agentId?: string;
   tier: ApprovalTier;
   status: ApprovalStatus;
+  kind?: string;
   title: string;
   summary: string;
+  targetPath?: string;
   previewDiff?: string;
+  executedCount?: number;
   createdAt: string;
   resolvedAt?: string;
+}
+
+export interface ApprovalDecision {
+  approvalId: string;
+  decision: ApprovalDecisionAction;
+  note?: string;
+  decidedAt?: string;
+}
+
+export interface NodeHello {
+  nodeId: string;
+  name: string;
+  mode: NodeMode;
+  protocolVersion: string;
+  hostname?: string;
+  platform?: string;
+}
+
+export interface NodeHeartbeat {
+  nodeId: string;
+  at: string;
+  activeTasks?: number;
+  load?: number;
+}
+
+export interface NodeTaskDispatch {
+  taskId: string;
+  nodeId: string;
+  agentId: string;
+  runId?: string;
+  title: string;
+  payloadJson: string;
+  dispatchedAt: string;
+}
+
+export interface NodeTaskPause {
+  taskId: string;
+  nodeId: string;
+  reason: string;
+  pausedAt: string;
+}
+
+export interface NodeTaskResult {
+  taskId: string;
+  nodeId: string;
+  status: RunStatus;
+  summary?: string;
+  outputJson?: string;
+  error?: string;
+  completedAt: string;
 }
 
 export interface MessageRecord {

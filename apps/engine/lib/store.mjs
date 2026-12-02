@@ -360,6 +360,34 @@ CREATE TABLE IF NOT EXISTS regroup_links (
   PRIMARY KEY (regroup_id, item)
 );
 
+CREATE TABLE IF NOT EXISTS agents (
+  agent_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  archetype TEXT NOT NULL CHECK (archetype IN ('openclaw_disposable', 'openclaw_specialist', 'external_a2a', 'external_webhook')),
+  status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle', 'running', 'paused', 'retiring')),
+  description TEXT NOT NULL DEFAULT '',
+  node_id TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  active_run_id TEXT,
+  active_run_version INTEGER NOT NULL DEFAULT 0,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_evolutions (
+  evolution_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'applied', 'reverted')),
+  rationale TEXT NOT NULL,
+  files_json TEXT NOT NULL,
+  commit_sha TEXT,
+  version_after INTEGER,
+  created_at TEXT NOT NULL,
+  applied_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_evolutions_agent ON agent_evolutions (agent_id, status, created_at);
+
 -- One full-text index over what EV holds: every message, every piece of work
 -- (its title and brief), every result, every version of every memory, every
 -- imported message, every line of the dated history.
@@ -427,6 +455,60 @@ CREATE TRIGGER IF NOT EXISTS unindex_history AFTER DELETE ON history_lines BEGIN
   DELETE FROM search_index WHERE rowid = (SELECT id FROM search_refs WHERE ref = 'history:' || old.line_id);
   DELETE FROM search_refs WHERE ref = 'history:' || old.line_id;
 END;
+
+-- Tier 1 approval cards (TLA+ ApprovalSafety enforced via CHECK constraints).
+CREATE TABLE IF NOT EXISTS approvals (
+  approval_id TEXT PRIMARY KEY,
+  run_id TEXT,
+  agent_id TEXT,
+  tier TEXT NOT NULL CHECK (tier IN ('tier1_confirm', 'tier2_standing')),
+  kind TEXT NOT NULL DEFAULT 'external_action',
+  status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'dismissed', 'expired')),
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  target_path TEXT,
+  preview_diff TEXT,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  executed_count INTEGER NOT NULL DEFAULT 0 CHECK (executed_count >= 0 AND executed_count <= 1),
+  execution_result_json TEXT,
+  decision_note TEXT,
+  expires_at TEXT,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  CHECK (executed_count = 0 OR status = 'approved')
+);
+CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, created_at);
+
+-- Paired execution nodes and routed node tasks (TLA+ NoRunningOnOfflineNode & TaskAtMostOnce).
+CREATE TABLE IF NOT EXISTS nodes (
+  node_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('dedicated', 'personal_sandbox')),
+  token_hash TEXT NOT NULL,
+  online INTEGER NOT NULL DEFAULT 0 CHECK (online IN (0, 1)),
+  protocol_version TEXT NOT NULL DEFAULT '1.0.0',
+  hostname TEXT,
+  platform TEXT,
+  heartbeat_ttl_ms INTEGER NOT NULL DEFAULT 30000,
+  last_seen_at TEXT NOT NULL,
+  paired_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS node_tasks (
+  task_id TEXT PRIMARY KEY,
+  node_id TEXT NOT NULL REFERENCES nodes(node_id),
+  agent_id TEXT NOT NULL,
+  run_id TEXT,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'paused_offline', 'completed', 'failed')),
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  result_json TEXT,
+  exec_count INTEGER NOT NULL DEFAULT 0 CHECK (exec_count >= 0 AND exec_count <= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS node_tasks_node_status ON node_tasks (node_id, status);
 `;
 
 export const ERASED_TEXT = "[forgotten]";

@@ -545,3 +545,23 @@ body { background: #0a0d13; }
 .ev .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; }
 .ev #limit-allow { white-space: normal; min-height: 38px; height: auto; padding: 8px 14px; text-align: center; }
 .ev .row-t.mono { font-family: var(--mono); font-size: 13px; }
+
+/* Approvals & Paired Nodes drawer */
+.ev.sheet-control .scrim { display: block; }
+.ev.sheet-control .sh-control { display: flex; }
+.ev .sh-control { width: min(540px, calc(100% - 24px)); }
+.ev .control-h { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ev .engine-pill { font-size: 11px; color: var(--ink2); }
+.ev #control-status:empty { display: none; }
+.ev .approval-card { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.ev .approval-card .diff { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; border-radius: 10px; background: rgb(var(--tint) / calc(var(--ga) * .8)); border: 1px solid rgb(var(--edge) / calc(var(--ea) * .8)); color: var(--ink2); }
+.ev .diff .diff-add { color: oklch(0.78 0.14 155); display: block; }
+.ev .diff .diff-del { color: oklch(0.76 0.14 20); display: block; }
+.ev .diff .diff-hdr { color: var(--ink3); display: block; }
+.ev .node-online { color: oklch(0.78 0.14 155); }
+.ev .node-online .dot { background: oklch(0.78 0.14 155); }
+.ev .node-offline { color: var(--ink3); }
+.ev .node-offline .dot { background: var(--ink3); }
+@media (max-width: 640px) {
+  .ev .sh-control { top: 8px; right: 8px; bottom: 8px; left: 8px; width: auto; border-radius: 22px; }
+}

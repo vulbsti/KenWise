@@ -9,6 +9,7 @@ import { loadDotEnv } from "./lib/env.mjs";
 import { openStore } from "./lib/store.mjs";
 import { AssistantSupervisor } from "./lib/assistant-supervisor.mjs";
 import { AssistantWorkerService } from "./lib/assistant-worker-service.mjs";
+import { AgentRegistry } from "./lib/agent-registry.mjs";
 import { executionPrompt, workBrief } from "./lib/ev-work-prompts.mjs";
 import { takeTurn, taskUpdate, turnPrompt } from "./lib/ev-main-agent.mjs";
 import { createTurn, lookups, workState } from "./lib/ev-tools.mjs";
@@ -34,6 +35,8 @@ import { assertLoopbackHost, ensurePrivateDirectorySync } from "./lib/file-permi
 import { allowedOriginsFromEnv, localRequestRejection } from "./lib/local-request-guard.mjs";
 import { carriesToken, createDaemonToken, sessionCookie, tokenMatches } from "./lib/daemon-token.mjs";
 import { containerCli, containerProblem, createFiles, grantsFor, placeFromEnv } from "./lib/place.mjs";
+import { ApprovalManager } from "./lib/approvals.mjs";
+import { NodeManager } from "./lib/node-manager.mjs";
 
 const projectRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const rendererRoot = join(projectRoot, "apps", "desktop", "renderer");
@@ -103,16 +106,23 @@ useTimeZone(store.setting("timeZone"));
 useClock(store.setting("hour12"));
 const limitDecision = new LimitDecision({ store, routes: currentRoutes(), onSwitch: ({ conversationId, key, content }) => store.recordUpdate({ conversationId, key, content }) });
 void modelLearning.kick();
+const workFolder = resolve(process.env.EV_WORK_FOLDER || join(homedir(), "work"));
 const files = createFiles({
   store,
   place: placeFromEnv(),
   contained: process.env.EV_OPENCLAW_SANDBOX !== "host",
   privatePaths: [join(projectRoot, ".env"), dataRoot],
   programPaths: [projectRoot],
-  workFolder: resolve(process.env.EV_WORK_FOLDER || join(homedir(), "work")),
+  workFolder,
   changed: (grant, how) => void filesChanged(grant, how)
 });
-const assistantWorkers = new AssistantWorkerService({ supervisor: assistantSupervisor, workerRoot: assistantWorkerRoot, onTaskSettled: postTaskUpdate, relay: modelRelay, accountWait: workerAccountWait, models: modelGuide, files });
+const approvals = new ApprovalManager({
+  store,
+  allowedRoots: () => [workFolder, assistantWorkerRoot, ...files.settings().grants.map((grant) => grant.path)]
+});
+const nodeManager = new NodeManager({ store }).start();
+const agentRegistry = new AgentRegistry({ store, agentsRoot: join(dataRoot, "agents") });
+const assistantWorkers = new AssistantWorkerService({ supervisor: assistantSupervisor, workerRoot: assistantWorkerRoot, onTaskSettled: postTaskUpdate, relay: modelRelay, accountWait: workerAccountWait, models: modelGuide, files, agents: agentRegistry });
 async function filesChanged(grant, how) {
   const shown = grant.path === files.home ? "~" : grant.path.startsWith(`${files.home}/`) ? `~/${grant.path.slice(files.home.length + 1)}` : grant.path;
   for (const taskId of [...assistantWorkers.activeRuns.keys()]) {
@@ -195,7 +205,7 @@ async function streamSnapshot(conversationId) {
     if (isConversationWork(task, conversationId)) tasks.push(streamedTask(task));
   }
   const earlier = messages.length ? store.messagesBefore(conversationId, messages[0].sequence, 1).length > 0 : false;
-  return { seq, data: { messages: messages.map(publicMessage), tasks, thinking: thinkingIn(conversationId), earlier, look: store.setting("look"), held: held.get(conversationId) ?? null } };
+  return { seq, data: { messages: messages.map(publicMessage), tasks, thinking: thinkingIn(conversationId), earlier, look: store.setting("look"), held: held.get(conversationId) ?? null, approvals: approvals.list({ status: "pending" }), nodes: nodeManager.listNodes() } };
 }
 
 const workConversation = new Map();
@@ -241,8 +251,10 @@ async function streamChange(conversationId, after) {
   const seq = events.at(-1).seq;
   const threadsChanged = events.some((event) => event.type === "filed" || event.type === "regrouped");
   const heldChanged = events.some((event) => event.type === "held" && event.conversationId === conversationId);
-  if (!messages.size && !tasks.length && !live.length && !steps.length && !look && !threadsChanged && !heldChanged) return { seq, data: null };
-  return { seq, data: { messages: [...messages.values()], tasks, ...(steps.length ? { steps } : {}), ...(live.length ? { live } : {}), thinking: thinkingIn(conversationId), ...(look ? { look: store.setting("look") } : {}), ...(threadsChanged ? { threadsChanged } : {}), ...(heldChanged ? { held: held.get(conversationId) ?? null } : {}) } };
+  const approvalsChanged = events.some((event) => event.type === "approval");
+  const nodesChanged = events.some((event) => event.type === "node");
+  if (!messages.size && !tasks.length && !live.length && !steps.length && !look && !threadsChanged && !heldChanged && !approvalsChanged && !nodesChanged) return { seq, data: null };
+  return { seq, data: { messages: [...messages.values()], tasks, ...(steps.length ? { steps } : {}), ...(live.length ? { live } : {}), thinking: thinkingIn(conversationId), ...(look ? { look: store.setting("look") } : {}), ...(threadsChanged ? { threadsChanged } : {}), ...(heldChanged ? { held: held.get(conversationId) ?? null } : {}), ...(approvalsChanged ? { approvals: approvals.list({ status: "pending" }) } : {}), ...(nodesChanged ? { nodes: nodeManager.listNodes() } : {}) } };
 }
 
 const streams = new Set();
@@ -312,7 +324,13 @@ function postTaskUpdate(task) {
   store.recordUpdate({ conversationId, key: `settled:${task.taskId}:${task.revision}`, content, workId: task.taskId });
 }
 
-function newWork({ taskId, conversationId, message, title, request, notes = [], model = null }) {
+function agentsRoster() {
+  const list = agentRegistry.list();
+  if (!list.length) return "";
+  return list.map((a) => `- ${a.agentId} (${a.name}, ${a.archetype}, v${a.version}, ${a.status}${a.pendingEvolution ? ", evolution queued" : ""}): ${a.description || "persistent specialist"}`).join("\n");
+}
+
+function newWork({ taskId, conversationId, message, title, request, agentId = null, notes = [], model = null }) {
   const known = memoryView(assistantMemory, assistantOwnerId, { audience: "agents", notes });
   const forReview = memoryView(assistantMemory, assistantOwnerId, { audience: "reviewer", notes });
   const guidance = [...new Map([...known.claims, ...forReview.claims].map((claim) => [claim.claimId, claim])).values()];
@@ -321,6 +339,13 @@ function newWork({ taskId, conversationId, message, title, request, notes = [], 
   const manifest = assistantMemory.buildContextManifest({
     ownerId: assistantOwnerId, taskId, conversationId, scope: "global", claimRevisionIds, sourceIds, tokenBudget: 0
   });
+  const specialist = agentId ? agentRegistry.get(agentId) : null;
+  const specialistSection = specialist?.archetype === "openclaw_specialist"
+    ? [
+        `# Persistent specialist identity (${specialist.agentId}, v${specialist.version})`,
+        `Your persistent specialist directory is ${specialist.dir}. Read ${specialist.dir}/AGENTS.md, SOUL.md, USER.md, MEMORY.md, and any skills/*/SKILL.md before starting, keep durable domain assets in ${specialist.dir}/workspace, and record what worked or failed in ${specialist.dir}/MEMORY.md.`
+      ]
+    : [];
   const literalAsk = message.content;
   const context = [
     "# EV delegated goal",
@@ -328,6 +353,7 @@ function newWork({ taskId, conversationId, message, title, request, notes = [], 
     `Current UTC time: ${new Date().toISOString()}`,
     nowLine(),
     `Context manifest: ${manifest.manifestId}`,
+    ...specialistSection,
     ...(process.env.EV_OPENCLAW_SANDBOX !== "host" ? [] : [`Local project directory: ${resolve(projectRoot, "..")} (a place to inspect for project requests, not an authoritative status or complete personal portfolio)`]),
     "Use this task workspace for files and temporary installs. You may use OpenClaw's tools to fulfill the user's request.",
     "The brief is the task. Make reasonable reversible assumptions, and identify them in the result.",
@@ -340,7 +366,7 @@ function newWork({ taskId, conversationId, message, title, request, notes = [], 
     "# EV's brief",
     request
   ].join("\n\n");
-  const metadata = { conversationId, title, sourceRequest: request, literalAsk, contextManifestId: manifest.manifestId, reviewerMemory: forReview.text, briefed: true, ...(model ? { model } : {}) };
+  const metadata = { conversationId, title, sourceRequest: request, literalAsk, contextManifestId: manifest.manifestId, reviewerMemory: forReview.text, briefed: true, ...(agentId ? { agentId } : {}), ...(model ? { model } : {}) };
   return assistantWorkers.newTask({
     taskId, capability: "openclaw-general-v1", layout: "shared", context, metadata,
     prompt: executionPrompt({ request, brief: workBrief(metadata) })
@@ -361,12 +387,13 @@ async function handleItem(item) {
     newWork: (spec) => newWork({ ...spec, conversationId, message }),
     models: modelGuide,
     files,
+    agents: agentRegistry,
     regroup: (note) => { void threadsEngine.regroup({ why: "asked", note }); }
   });
   let closing;
   try {
     ({ text: closing } = await takeTurn({
-      prompt: turnPrompt({ portrait: portraitView(store), profile: memoryView(assistantMemory, assistantOwnerId, { audience: "ev" }).text, history: historyView(assistantMemory), recent: recentConversation(conversationId, message.sequence), work, models: modelGuide.text(), files: files.picture(), message: message.content }),
+      prompt: turnPrompt({ portrait: portraitView(store), profile: memoryView(assistantMemory, assistantOwnerId, { audience: "ev" }).text, history: historyView(assistantMemory), recent: recentConversation(conversationId, message.sequence), work, agents: agentsRoster(), models: modelGuide.text(), files: files.picture(), message: message.content }),
       run: turn.run,
       session: sessionHeader(`ev:${message.messageId}`),
       conversationId
@@ -597,9 +624,152 @@ function safeConversation(url) {
   return conversationId;
 }
 
+function bearerToken(request) {
+  return /^Bearer\s+(\S+)$/i.exec(String(request.headers.authorization ?? ""))?.[1] ?? null;
+}
+
+function nodeScopedRouteNodeId(method, pathname) {
+  const match = /^\/api\/v1\/nodes\/([^/]+)\/(heartbeat|offline|tasks(?:\/[^/]+\/complete)?)$/.exec(pathname);
+  if (!match) return null;
+  const [, rawId, tail] = match;
+  if (tail === "tasks" && method !== "GET") return null;
+  if ((tail === "heartbeat" || tail === "offline" || tail.endsWith("/complete")) && method !== "POST") return null;
+  return decodeURIComponent(rawId);
+}
+
+function openNodeTaskStream(request, response, nodeId, status) {
+  const node = nodeManager.getNode(nodeId);
+  if (!node) throw Object.assign(new Error(`Node ${nodeId} not found`), { statusCode: 404, code: "NODE_NOT_FOUND" });
+  response.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+  const push = () => {
+    const current = nodeManager.getNode(nodeId);
+    const tasks = nodeManager.listTasks(nodeId, { status });
+    response.write(`event: tasks\ndata: ${JSON.stringify({ nodeId, online: Boolean(current?.online), tasks })}\n\n`);
+  };
+  push();
+  let closed = false;
+  const stop = store.onChange(() => { if (!closed) { try { push(); } catch {} } });
+  const heartbeat = setInterval(() => response.write(": ping\n\n"), 20_000);
+  const entry = { end: () => response.end() };
+  streams.add(entry);
+  request.on("close", () => { closed = true; stop(); clearInterval(heartbeat); streams.delete(entry); });
+}
+
+async function handleV1ControlPlane(request, response, url) {
+  const { method } = request;
+  const { pathname } = url;
+
+  if (pathname === "/api/v1/approvals" && method === "GET") {
+    const status = url.searchParams.get("status") ?? null;
+    const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 100;
+    return json(response, 200, { approvals: approvals.list({ status, limit }) });
+  }
+  if (pathname === "/api/v1/approvals" && method === "POST") {
+    const body = await readJson(request);
+    const approval = approvals.propose({
+      approvalId: body.approvalId,
+      runId: body.runId ?? null,
+      agentId: body.agentId ?? null,
+      tier: body.tier ?? "tier1_confirm",
+      kind: body.kind ?? "external_action",
+      title: body.title,
+      summary: body.summary,
+      targetPath: body.targetPath ?? null,
+      previewDiff: body.previewDiff ?? null,
+      payload: body.payload ?? {},
+      expiresAt: body.expiresAt ?? null,
+    });
+    return json(response, 201, { approval });
+  }
+  const decideMatch = /^\/api\/v1\/approvals\/([^/]+)\/decide$/.exec(pathname);
+  if (decideMatch && method === "POST") {
+    const body = await readJson(request);
+    const result = await approvals.decide(decodeURIComponent(decideMatch[1]), {
+      decision: body.decision,
+      note: body.note ?? null,
+    });
+    return json(response, 200, result);
+  }
+
+  if (pathname === "/api/v1/nodes" && method === "GET") {
+    return json(response, 200, { nodes: nodeManager.listNodes() });
+  }
+  if (pathname === "/api/v1/nodes/pair" && method === "POST") {
+    const body = await readJson(request);
+    const paired = nodeManager.pair({
+      nodeId: body.nodeId,
+      name: body.name,
+      mode: body.mode ?? "personal_sandbox",
+      hostname: body.hostname ?? null,
+      platform: body.platform ?? null,
+      protocolVersion: body.protocolVersion ?? "1.0.0",
+      heartbeatTtlMs: body.heartbeatTtlMs,
+    });
+    return json(response, 201, paired);
+  }
+  const heartbeatMatch = /^\/api\/v1\/nodes\/([^/]+)\/heartbeat$/.exec(pathname);
+  if (heartbeatMatch && method === "POST") {
+    const body = await readJson(request).catch(() => ({}));
+    const result = nodeManager.heartbeat(decodeURIComponent(heartbeatMatch[1]), {
+      protocolVersion: body.protocolVersion ?? null,
+      hostname: body.hostname ?? null,
+      platform: body.platform ?? null,
+    });
+    return json(response, 200, result);
+  }
+  const offlineMatch = /^\/api\/v1\/nodes\/([^/]+)\/offline$/.exec(pathname);
+  if (offlineMatch && method === "POST") {
+    const body = await readJson(request).catch(() => ({}));
+    const result = nodeManager.markOffline(decodeURIComponent(offlineMatch[1]), { reason: body.reason ?? "disconnect" });
+    return json(response, 200, result);
+  }
+  const nodeTasksMatch = /^\/api\/v1\/nodes\/([^/]+)\/tasks$/.exec(pathname);
+  if (nodeTasksMatch && method === "GET") {
+    const nodeId = decodeURIComponent(nodeTasksMatch[1]);
+    const status = url.searchParams.get("status") ?? null;
+    if (url.searchParams.get("stream") === "1" || String(request.headers.accept ?? "").includes("text/event-stream")) {
+      openNodeTaskStream(request, response, nodeId, status);
+      return;
+    }
+    const node = nodeManager.getNode(nodeId);
+    if (!node) throw Object.assign(new Error(`Node ${nodeId} not found`), { statusCode: 404, code: "NODE_NOT_FOUND" });
+    return json(response, 200, { nodeId, online: node.online, tasks: nodeManager.listTasks(nodeId, { status }) });
+  }
+  if (nodeTasksMatch && method === "POST") {
+    const nodeId = decodeURIComponent(nodeTasksMatch[1]);
+    const body = await readJson(request);
+    const task = nodeManager.dispatchTask({
+      taskId: body.taskId,
+      nodeId,
+      agentId: body.agentId ?? "default",
+      runId: body.runId ?? null,
+      title: body.title,
+      payload: body.payload ?? {},
+    });
+    return json(response, 201, { task });
+  }
+  const completeMatch = /^\/api\/v1\/nodes\/([^/]+)\/tasks\/([^/]+)\/complete$/.exec(pathname);
+  if (completeMatch && method === "POST") {
+    const nodeId = decodeURIComponent(completeMatch[1]);
+    const taskId = decodeURIComponent(completeMatch[2]);
+    const body = await readJson(request).catch(() => ({}));
+    const result = nodeManager.completeTask(nodeId, taskId, {
+      status: body.status ?? "completed",
+      summary: body.summary ?? null,
+      output: body.output ?? null,
+      error: body.error ?? null,
+    });
+    return json(response, 200, result);
+  }
+  return false;
+}
+
 async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/health") {
     return json(response, 200, { ok: true });
+  }
+  if (url.pathname.startsWith("/api/v1/")) {
+    return handleV1ControlPlane(request, response, url);
   }
   if (request.method === "GET" && url.pathname === "/api/assistant/conversation") {
     const after = Number(url.searchParams.get("after") ?? 0);
@@ -937,6 +1107,47 @@ async function handleApi(request, response, url) {
       return json(response, 200, result);
     }
   }
+  if (request.method === "GET" && url.pathname === "/api/v1/agents") {
+    return json(response, 200, { agents: agentRegistry.list() });
+  }
+  if (request.method === "POST" && url.pathname === "/api/v1/agents") {
+    const body = await readJson(request);
+    const agent = agentRegistry.create({
+      agentId: body.agentId ?? body.agent_id,
+      name: body.name,
+      archetype: body.archetype ?? "openclaw_specialist",
+      description: body.description,
+      soul: body.soul,
+      userBrief: body.userBrief ?? body.user_brief,
+      skills: body.skills,
+      config: body.config,
+      nodeId: body.nodeId ?? null
+    });
+    return json(response, 201, { agent });
+  }
+  const agentMatch = /^\/api\/v1\/agents\/([^/]+)(?:\/(evolutions|evolve|revert))?$/.exec(url.pathname);
+  if (agentMatch) {
+    const agentId = decodeURIComponent(agentMatch[1]);
+    const sub = agentMatch[2] ?? null;
+    if (request.method === "GET" && !sub) {
+      const agent = agentRegistry.get(agentId);
+      if (!agent) throw Object.assign(new Error(`No agent "${agentId}"`), { statusCode: 404, code: "AGENT_NOT_FOUND" });
+      return json(response, 200, { agent, context: agentRegistry.readSpecialistContext(agentId) });
+    }
+    if (request.method === "GET" && sub === "evolutions") {
+      const includeDiff = url.searchParams.get("diff") === "1";
+      return json(response, 200, { evolutions: agentRegistry.evolutionHistory(agentId, { includeDiff }) });
+    }
+    if (request.method === "POST" && sub === "evolve") {
+      const body = await readJson(request);
+      const evolution = agentRegistry.queueEvolution(agentId, { rationale: body.rationale, files: body.files });
+      return json(response, 201, { evolution });
+    }
+    if (request.method === "POST" && sub === "revert") {
+      const body = await readJson(request);
+      return json(response, 200, agentRegistry.revertEvolution(agentId, String(body.evolutionId ?? "")));
+    }
+  }
   return false;
 }
 
@@ -976,7 +1187,10 @@ const server = createServer(async (request, response) => {
       return response.end();
     }
     if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !carriesToken(request, daemonToken.token)) {
-      return json(response, 401, { error: "Open EV from the link the daemon printed when it started (or send the token in data/api-token as a bearer token).", code: "TOKEN_REQUIRED" });
+      const scopedNodeId = nodeScopedRouteNodeId(request.method, url.pathname);
+      if (!scopedNodeId || !nodeManager.verifyNodeToken(scopedNodeId, bearerToken(request))) {
+        return json(response, 401, { error: "Open EV from the link the daemon printed when it started (or send the token in data/api-token as a bearer token).", code: "TOKEN_REQUIRED" });
+      }
     }
     if (url.pathname.startsWith("/api/")) {
       const handled = await handleApi(request, response, url);
@@ -1010,7 +1224,16 @@ const server = createServer(async (request, response) => {
       INVALID_ARCHIVE_EVENT: 400,
       INVALID_TIMESTAMP: 400,
       INVALID_VECTOR: 400,
-      EMBEDDING_NOT_CONFIGURED: 503
+      EMBEDDING_NOT_CONFIGURED: 503,
+      AGENT_NOT_FOUND: 404,
+      AGENT_EXISTS: 409,
+      SPECIALIST_BUSY: 409,
+      INVALID_AGENT_ID: 400,
+      INVALID_ARCHETYPE: 400,
+      INVALID_EVOLUTION_PATH: 400,
+      INVALID_EVOLUTION: 400,
+      EVOLUTION_NOT_SUPPORTED: 400,
+      EVOLUTION_NOT_REVERTIBLE: 409
     }[error.code];
     if (!response.headersSent) json(response, error.statusCode ?? codedStatus ?? 500, { error: error.message, code: error.code ?? null });
     else response.end();
@@ -1032,6 +1255,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     threadsEngine.stop();
     portrait.stop();
     modelLearning.stop();
+    nodeManager.stop();
     for (const stream of streams) stream.end();
     await assistantWorkers.shutdown().catch((error) => console.error(`Worker shutdown failed: ${error.message}`));
     if (archivePromise) {

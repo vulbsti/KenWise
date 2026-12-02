@@ -203,7 +203,7 @@ export function lookups({ store, supervisor, memory }) {
   return { search, read };
 }
 
-export function createTurn({ store, supervisor, workers, memory, ownerId, item, newWork, regroup = null, models = null, files = null, log = console.error }) {
+export function createTurn({ store, supervisor, workers, memory, ownerId, item, newWork, regroup = null, models = null, files = null, agents = null, log = console.error }) {
   const chosenModels = (model) => {
     if (!models) return null;
     const named = (name, why, which) => {
@@ -224,6 +224,8 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
   const forgotten = [];
   const regroups = [];
   const granted = [];
+  const agentCreates = [];
+  const agentEvolutions = [];
   const done = [];
   const calls = [];
   const readings = [];
@@ -261,15 +263,54 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
       done.push(`asked: ${asked.join(" ")}`);
       return "Added to your message to the person. Their answer arrives as their next message.";
     },
-    async start_work({ title, request, notes = [], read_as: readAs = [], model = null, call }) {
+    async start_work({ title, request, agent = null, notes = [], read_as: readAs = [], model = null, call }) {
       const claims = list(notes).flatMap((id) => { try { const ref = parseRef(store, id); return ref.kind === "memory" ? [ref.key] : []; } catch { return []; } });
       const choice = chosenModels(model);
-      const work = await newWork({ taskId: randomUUID(), title: required(title, "title").slice(0, 140), request: required(request, "request").slice(0, 8_000), notes: claims, model: choice });
+      let agentId = null;
+      if (agent) {
+        if (!agents) throw codedError("NOT_AVAILABLE", "Persistent specialists are not enabled here");
+        const existing = agents.get(agent) ?? agentCreates.find((entry) => entry.agentId === String(agent).trim().toLowerCase());
+        if (!existing) throw codedError("AGENT_NOT_FOUND", `No specialist "${agent}". Create it with manage_agent first, or omit agent for a disposable worker.`);
+        agentId = existing.agentId;
+      }
+      const work = await newWork({ taskId: randomUUID(), title: required(title, "title").slice(0, 140), request: required(request, "request").slice(0, 8_000), agentId, notes: claims, model: choice });
       started.push(work);
       noteReadings(work.taskId, readAs);
       noteCall(call);
-      done.push(`started work:${work.taskId} "${work.input.metadata.title}"`);
-      return JSON.stringify({ work: `work:${work.taskId}`, title: work.input.metadata.title, outcome: "started", ...(choice ? { model: choice.first.spec } : {}), note: "It is queued for an agent when this turn ends." });
+      done.push(`started work:${work.taskId} "${work.input.metadata.title}"${agentId ? ` (specialist:${agentId})` : ""}`);
+      return JSON.stringify({ work: `work:${work.taskId}`, title: work.input.metadata.title, ...(agentId ? { agent: agentId } : {}), outcome: "started", ...(choice ? { model: choice.first.spec } : {}), note: "It is queued for an agent when this turn ends." });
+    },
+    manage_agent({ action, agent_id: rawId, name = null, description = "", soul = null, user_brief: userBrief = "", rationale = "", files: patchFiles = null }) {
+      if (!agents) throw codedError("NOT_AVAILABLE", "Persistent specialists are not enabled here");
+      const id = required(rawId, "agent_id");
+      if (action === "inspect") {
+        const agent = agents.get(id);
+        if (!agent) throw codedError("AGENT_NOT_FOUND", `No specialist "${id}"`);
+        const context = agents.readSpecialistContext(id);
+        const history = agents.evolutionHistory(id, { limit: 10 }).map(({ evolutionId, status, rationale: why, commitSha, versionAfter, createdAt }) => ({ evolutionId, status, rationale: why, commitSha, versionAfter, createdAt }));
+        return JSON.stringify({ agent, context, history });
+      }
+      if (action === "create") {
+        const existing = agents.get(id);
+        if (existing) throw codedError("AGENT_EXISTS", `Specialist "${existing.agentId}" already exists`);
+        const spec = { agentId: id.toLowerCase(), name: (name || id).trim(), description, soul, userBrief, skills: patchFiles ?? {} };
+        if (agentCreates.some((entry) => entry.agentId === spec.agentId)) throw codedError("AGENT_EXISTS", `Specialist "${spec.agentId}" is already being created in this turn`);
+        agentCreates.push(spec);
+        done.push(`created specialist ${spec.agentId}`);
+        return JSON.stringify({ agentId: spec.agentId, outcome: "created", note: "Specialist repository initialized when this turn ends; you can delegate to it in this same turn." });
+      }
+      if (action === "evolve") {
+        const agent = agents.get(id);
+        if (!agent) throw codedError("AGENT_NOT_FOUND", `No specialist "${id}"`);
+        const why = required(rationale, "rationale");
+        if (!patchFiles || typeof patchFiles !== "object" || !Object.keys(patchFiles).length) {
+          throw codedError("INVALID_TOOL_INPUT", "files map is required for evolve");
+        }
+        agentEvolutions.push({ agentId: agent.agentId, rationale: why, files: patchFiles });
+        done.push(`evolved specialist ${agent.agentId}: ${why.slice(0, 120)}`);
+        return JSON.stringify({ agentId: agent.agentId, outcome: agent.status === "idle" ? "applied_on_commit" : "queued_until_idle", note: agent.status === "idle" ? "Will commit atomically to the specialist's git repo when this turn ends." : "Specialist is currently running; update will queue and commit atomically once the run finishes." });
+      }
+      throw codedError("INVALID_TOOL_INPUT", `Unsupported manage_agent action: ${action}`);
     },
     async message_task({ task: id, text = "", stop = false, read_as: readAs = [] }) {
       const task = await findWork(id);
@@ -418,6 +459,8 @@ export function createTurn({ store, supervisor, workers, memory, ownerId, item, 
           }
         }
       });
+      for (const spec of agentCreates) agents.create(spec);
+      for (const evo of agentEvolutions) agents.queueEvolution(evo.agentId, { rationale: evo.rationale, files: evo.files });
       for (const { record } of granted) if (record?.added) files.changed(record.grant, "granted");
       for (const { taskId } of started) workers.dispatch(taskId);
       for (const taskId of queued) workers.dispatch(taskId);

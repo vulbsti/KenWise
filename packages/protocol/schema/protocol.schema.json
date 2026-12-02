@@ -38,6 +38,10 @@
       "tier1_confirm",
       "tier2_standing"
     ],
+    "ApprovalDecisionAction": [
+      "approve",
+      "dismiss"
+    ],
     "MessageRole": [
       "user",
       "kenwise",
@@ -89,11 +93,76 @@
         "agentId": "string?",
         "tier": "ApprovalTier",
         "status": "ApprovalStatus",
+        "kind": "string?",
         "title": "string",
         "summary": "string",
+        "targetPath": "string?",
         "previewDiff": "string?",
+        "executedCount": "int?",
         "createdAt": "string",
         "resolvedAt": "string?"
+      }
+    },
+    "ApprovalDecision": {
+      "required": ["approvalId", "decision"],
+      "fields": {
+        "approvalId": "string",
+        "decision": "ApprovalDecisionAction",
+        "note": "string?",
+        "decidedAt": "string?"
+      }
+    },
+    "NodeHello": {
+      "required": ["nodeId", "name", "mode", "protocolVersion"],
+      "fields": {
+        "nodeId": "string",
+        "name": "string",
+        "mode": "NodeMode",
+        "protocolVersion": "string",
+        "hostname": "string?",
+        "platform": "string?"
+      }
+    },
+    "NodeHeartbeat": {
+      "required": ["nodeId", "at"],
+      "fields": {
+        "nodeId": "string",
+        "at": "string",
+        "activeTasks": "int?",
+        "load": "number?"
+      }
+    },
+    "NodeTaskDispatch": {
+      "required": ["taskId", "nodeId", "agentId", "title", "payloadJson", "dispatchedAt"],
+      "fields": {
+        "taskId": "string",
+        "nodeId": "string",
+        "agentId": "string",
+        "runId": "string?",
+        "title": "string",
+        "payloadJson": "string",
+        "dispatchedAt": "string"
+      }
+    },
+    "NodeTaskPause": {
+      "required": ["taskId", "nodeId", "reason", "pausedAt"],
+      "fields": {
+        "taskId": "string",
+        "nodeId": "string",
+        "reason": "string",
+        "pausedAt": "string"
+      }
+    },
+    "NodeTaskResult": {
+      "required": ["taskId", "nodeId", "status", "completedAt"],
+      "fields": {
+        "taskId": "string",
+        "nodeId": "string",
+        "status": "RunStatus",
+        "summary": "string?",
+        "outputJson": "string?",
+        "error": "string?",
+        "completedAt": "string"
       }
     },
     "MessageRecord": {
