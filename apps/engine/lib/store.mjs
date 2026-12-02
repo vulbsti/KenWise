@@ -360,6 +360,34 @@ CREATE TABLE IF NOT EXISTS regroup_links (
   PRIMARY KEY (regroup_id, item)
 );
 
+CREATE TABLE IF NOT EXISTS agents (
+  agent_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  archetype TEXT NOT NULL CHECK (archetype IN ('openclaw_disposable', 'openclaw_specialist', 'external_a2a', 'external_webhook')),
+  status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle', 'running', 'paused', 'retiring')),
+  description TEXT NOT NULL DEFAULT '',
+  node_id TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  active_run_id TEXT,
+  active_run_version INTEGER NOT NULL DEFAULT 0,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_evolutions (
+  evolution_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'applied', 'reverted')),
+  rationale TEXT NOT NULL,
+  files_json TEXT NOT NULL,
+  commit_sha TEXT,
+  version_after INTEGER,
+  created_at TEXT NOT NULL,
+  applied_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_evolutions_agent ON agent_evolutions (agent_id, status, created_at);
+
 -- One full-text index over what EV holds: every message, every piece of work
 -- (its title and brief), every result, every version of every memory, every
 -- imported message, every line of the dated history.

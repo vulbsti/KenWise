@@ -15,8 +15,38 @@ const containers = () => (cli ??= containerCli());
 
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const OPENCLAW_TURN_SECONDS = 7 * 24 * 60 * 60;
+const DEFAULT_SECURITY_ARGS = Object.freeze(["--security-opt", "no-new-privileges"]);
+const securityArgsCache = new Map();
 export const workerModel = () => modelSettings(process.env, process.env.EV_OPENCLAW_MODEL || undefined);
 const RELAY_PORT_IN_CONTAINER = 4319;
+
+function probeRun(cli, args) {
+  return new Promise((resolve) => {
+    const child = spawn(cli, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} resolve({ ok: false, stderr: "timeout" }); }, 8_000);
+    timer.unref?.();
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", (error) => { clearTimeout(timer); resolve({ ok: false, stderr: error.message }); });
+    child.on("close", (code) => { clearTimeout(timer); resolve({ ok: code === 0, stderr }); });
+  });
+}
+
+// Ubuntu Core 24 / snap Docker AppArmor profiles reject --security-opt no-new-privileges
+// under non-root --user. Probe once per runtime/image and drop only that flag if verified.
+export async function probeSecurityArgs(cli, image, { runner = probeRun, uid = process.getuid?.() ?? 1000, gid = process.getgid?.() ?? 1000 } = {}) {
+  const key = `${cli}\0${image}`;
+  if (runner === probeRun && securityArgsCache.has(key)) return securityArgsCache.get(key);
+  const base = ["run", "--rm", "--init", "--user", `${uid}:${gid}`, ...(isPodman(cli) ? ["--userns=keep-id"] : []), "--cap-drop", "ALL"];
+  const strict = await runner(cli, [...base, ...DEFAULT_SECURITY_ARGS, image, "true"]);
+  let selected = [...DEFAULT_SECURITY_ARGS];
+  if (!strict.ok && /operation not permitted/i.test(strict.stderr)) {
+    const withoutNnp = await runner(cli, [...base, image, "true"]);
+    if (withoutNnp.ok) selected = [];
+  }
+  if (runner === probeRun) securityArgsCache.set(key, selected);
+  return selected;
+}
 
 export function workerAccountWait(model = null, taskId = null) {
   const explicit = Boolean(model);
@@ -119,9 +149,9 @@ function accumulateUsage(events, state) {
   }
 }
 
-export function openClawCommand({ executable, args, sandbox, workspacePath, sessionDir, homeDir, runId, taskId, relaySocket = null, files = null, cli = containers(), containerName = `ev-openclaw-${runId.slice(0, 12)}` }) {
+export function openClawCommand({ executable, args, sandbox, workspacePath, sessionDir, homeDir, runId, taskId, relaySocket = null, files = null, cli = containers(), securityArgs = DEFAULT_SECURITY_ARGS, containerName = `ev-openclaw-${runId.slice(0, 12)}` }) {
   if (!sandbox) return { command: executable, args };
-  const own = [...new Set([sandbox.mountRoot, homeDir])].flatMap((path) => ["-v", `${path}:${path}`]);
+  const own = [...new Set([sandbox.mountRoot, homeDir, ...(sandbox.specialistDir ? [sandbox.specialistDir] : [])])].flatMap((path) => ["-v", `${path}:${path}`]);
   const forwarder = join(sessionDir, "relay-forward.mjs");
   const relay = relaySocket ? ["-v", `${relaySocket}:${relaySocket}`] : [];
   const command = relaySocket
@@ -133,7 +163,7 @@ export function openClawCommand({ executable, args, sandbox, workspacePath, sess
       "run", "--rm", "--init", "--name", containerName, "--label", `ev.task=${taskId}`,
       "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, ...(isPodman(cli) ? ["--userns=keep-id"] : []),
       "--cpus", String(sandbox.cpus ?? 2), "--memory", sandbox.memory ?? "4g", "--pids-limit", "1024", "--shm-size", "1g",
-      "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+      ...securityArgs, "--cap-drop", "ALL",
       ...mountArgs(files ?? {}, cli), ...own, ...relay, "-v", `${sessionDir}:${sessionDir}:ro`, "-w", workspacePath,
       "-e", `HOME=${homeDir}`, "-e", "OPENCLAW_CONFIG_PATH",
       sandbox.image, ...command
@@ -224,9 +254,10 @@ export class OpenClawWorkerAdapter {
     ensurePrivateDirectorySync(this.homeDir);
     if (this.sandbox) await removeTaskContainers(this.taskId);
     const containerName = `ev-openclaw-${runId.slice(0, 12)}-${randomBytes(3).toString("hex")}`;
+    const securityArgs = this.sandbox ? await probeSecurityArgs(containers(), this.sandbox.image) : DEFAULT_SECURITY_ARGS;
     const { command, args } = openClawCommand({
       containerName, executable: this.executable, sandbox: this.sandbox, workspacePath: this.workspacePath, sessionDir: this.sessionDir, homeDir: this.homeDir, runId, taskId: this.taskId, relaySocket: grant.socket,
-      files,
+      files, securityArgs,
       args: ["agent", "--local", "--agent", "ev-worker", "--session-id", this.taskId, "--message", prompt, "--json", "--timeout", String(OPENCLAW_TURN_SECONDS)]
     });
     const child = spawn(command, args, {
