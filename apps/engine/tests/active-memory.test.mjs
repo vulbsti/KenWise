@@ -1,0 +1,159 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ActiveMemory, safeMemoryPath } from "../lib/active-memory.mjs";
+import { DeepArchive } from "../lib/deep-archive.mjs";
+
+function tempDir(prefix) {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+test("safeMemoryPath enforces progressive-disclosure paths and rejects escapes", () => {
+  for (const good of ["INDEX.md", "user.md", "schedules.md", "projects/kenwise.md", "agents/finance.md", "notes/evo-bio.md"]) {
+    assert.equal(safeMemoryPath(good), good);
+  }
+  const bad = [
+    "",
+    "../secret.md",
+    "projects/../../etc/passwd",
+    "/etc/passwd",
+    "notes\\win.md",
+    "notes/null\0.md",
+    ".git/config",
+    ".git/HEAD",
+    "notes/.hidden.md",
+    "notes/script.js",
+    "user.txt",
+    "random-root.md",
+    "other/file.md",
+  ];
+  for (const path of bad) {
+    assert.throws(() => safeMemoryPath(path), { code: "INVALID_MEMORY_PATH" }, `Expected rejection for "${path}"`);
+  }
+
+  const root = tempDir("kw-am-sym-");
+  const outside = tempDir("kw-am-out-");
+  try {
+    const mem = new ActiveMemory({ root });
+    const secret = join(outside, "secret.md");
+    writeFileSync(secret, "top-secret\n");
+    symlinkSync(secret, join(root, "notes", "leak.md"));
+    assert.throws(() => mem.read("notes/leak.md"), { code: "INVALID_MEMORY_PATH" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("in-place edits resolve conflicts atomically with git diff history and skip no-op commits", () => {
+  const root = tempDir("kw-am-git-");
+  try {
+    const mem = new ActiveMemory({ root });
+    const w1 = mem.write("projects/mobile.md", "# Mobile\n\nDecision: use KMP.\n", { rationale: "initial mobile decision" });
+    assert.equal(w1.changed, true);
+
+    const wNoop = mem.write("projects/mobile.md", "# Mobile\n\nDecision: use KMP.\n", { rationale: "duplicate write" });
+    assert.equal(wNoop.changed, false);
+    assert.equal(wNoop.commitSha, w1.commitSha);
+
+    const w2 = mem.write("projects/mobile.md", "# Mobile\n\nDecision: Pure Native SwiftUI + Kotlin Compose.\n", {
+      rationale: "supersede KMP with pure native clients",
+    });
+    assert.equal(w2.changed, true);
+    assert.notEqual(w2.commitSha, w1.commitSha);
+    assert.match(mem.read("projects/mobile.md").content, /Pure Native SwiftUI/);
+    assert.doesNotMatch(mem.read("projects/mobile.md").content, /use KMP/);
+
+    const hist = mem.history("projects/mobile.md", { includeDiff: true });
+    assert.equal(hist.length, 2);
+    assert.equal(hist[0].message, "supersede KMP with pure native clients");
+    assert.match(hist[0].diff, /-Decision: use KMP\./);
+    assert.match(hist[0].diff, /\+Decision: Pure Native SwiftUI \+ Kotlin Compose\./);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("progressive-disclosure INDEX.md stays compact within 2 KB cap and reflects schedules and notes", () => {
+  const root = tempDir("kw-am-idx-");
+  try {
+    const mem = new ActiveMemory({ root, maxIndexBytes: 2048 });
+    mem.remind({ text: "Weekly architecture review", when: "Fridays 10:00" });
+    for (let i = 0; i < 60; i++) {
+      mem.write(`notes/topic-${String(i).padStart(2, "0")}.md`, `# Topic ${i}\n\nSummary details for topic number ${i} with extra words.\n`, {
+        rationale: `add topic ${i}`,
+        updateIndex: i === 59,
+      });
+    }
+    const index = mem.index();
+    assert.ok(Buffer.byteLength(index, "utf8") <= 2048, `INDEX.md exceeded 2048 bytes: ${Buffer.byteLength(index, "utf8")}`);
+    assert.match(index, /Weekly architecture review/);
+    assert.match(index, /notes\/topic-00\.md/);
+    assert.ok(mem.listFiles().length >= 63);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("remember, forget cascade, hard git erasure, and consolidation watermark tracking", async () => {
+  const root = tempDir("kw-am-forget-");
+  const archive = await DeepArchive.open();
+  try {
+    const mem = new ActiveMemory({ root, watermarkStore: archive });
+    mem.remember({ path: "user.md", key: "SecretCode", entry: "zephyr-9941" });
+    assert.match(mem.read("user.md").content, /zephyr-9941/);
+
+    const ev1 = await archive.appendEvent({
+      conversationId: "conv-1",
+      actor: "user",
+      content: "Remember my temporary pass zephyr-9941 for the test",
+      createdAt: "2026-11-01T10:00:00Z",
+    });
+    await archive.indexArchiveItem({
+      kind: "episode",
+      title: "Temporary pass note",
+      preview: "Mentioned zephyr-9941 during setup",
+      body: "Full text containing zephyr-9941.",
+      eventIds: [ev1.id],
+      occurredAt: "2026-11-01T10:00:00Z",
+    });
+
+    const erased = await mem.forget({ query: "zephyr-9941", hardErase: true, deepArchive: archive });
+    assert.ok(erased.editedFiles.includes("user.md"));
+    assert.equal(erased.hardErased, true);
+    assert.equal(erased.archive.deletedArchiveIds.length, 1);
+    assert.equal(erased.archive.deletedEventIds.length, 1);
+    assert.doesNotMatch(mem.read("user.md").content, /zephyr-9941/);
+
+    const historyAfterHardErase = mem.history(null, { includeDiff: true });
+    assert.equal(historyAfterHardErase.length, 1);
+    assert.doesNotMatch(historyAfterHardErase[0].diff, /zephyr-9941/);
+
+    const ev2 = await archive.appendEvent({
+      conversationId: "conv-1",
+      actor: "user",
+      content: "We moved the weekly sync to Thursdays at 9am.",
+      createdAt: "2026-11-02T10:00:00Z",
+    });
+    const c1 = await mem.consolidate({
+      deepArchive: archive,
+      applyEdits: async ({ events }) => {
+        assert.equal(events.length, 1);
+        return [{ path: "schedules.md", content: "# Schedules\n\n- Weekly sync: Thursdays 09:00\n" }];
+      },
+    });
+    assert.equal(c1.processedEvents, 1);
+    assert.equal(c1.watermark.lastEventId, ev2.id);
+
+    const c2 = await mem.consolidate({
+      deepArchive: archive,
+      applyEdits: async () => { throw new Error("should not run when no new events"); },
+    });
+    assert.equal(c2.processedEvents, 0);
+  } finally {
+    await archive.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

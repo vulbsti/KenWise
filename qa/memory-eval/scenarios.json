@@ -1,0 +1,247 @@
+{
+  "suite": "memory-eval",
+  "version": "1.0",
+  "description": "Synthetic real-model evaluation scenarios for KenWise's Two-Plane Memory Engine (Active Memory + Deep Archive + EmbeddingGemma 2 + Archive Retriever).",
+  "scenarios": [
+    {
+      "id": "ME-01",
+      "category": "context_frame_precision",
+      "title": "Analytical relationship research keeps evolutionary biology note and rejects fictional character drama",
+      "mode": "associative",
+      "activeMemory": {
+        "user.md": "# User Profile\n\n- Enjoys both evolutionary psychology research and occasional fiction writing.\n",
+        "projects/attraction-essay.md": "# Attraction Essay\n\nAnalytical essay examining evolutionary biology and pair-bonding heuristics.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "11111111-1111-4111-8111-111111111101",
+          "kind": "doc",
+          "title": "Evolutionary biology of the female abdomen and waist-to-hip ratio",
+          "preview": "Notes from a biology lecture on fertility signaling, body-fat distribution, and ancestral mate-choice heuristics.",
+          "body": "Comparative anthropology studies link abdominal fat distribution and waist-to-hip ratio to endocrine health and reproductive signaling, influencing mate-preference heuristics across populations.",
+          "tags": ["biology", "evolution", "research"],
+          "occurredAt": "2026-06-14T10:00:00Z"
+        },
+        {
+          "id": "11111111-1111-4111-8111-111111111102",
+          "kind": "doc",
+          "title": "Short story draft: Alice and Bob relationship argument",
+          "preview": "Fictional dialogue where Alice accuses Bob of ignoring their anniversary in a rainy coffee shop.",
+          "body": "Alice stared out the café window. 'Bob, this relationship has been hanging by a thread since October,' she whispered, folding her napkin into triangles.",
+          "tags": ["fiction", "story", "characters"],
+          "occurredAt": "2026-08-22T19:30:00Z"
+        },
+        {
+          "id": "11111111-1111-4111-8111-111111111103",
+          "kind": "episode",
+          "title": "Coffee grinder burr alignment check",
+          "preview": "Calibrated flat burrs on the espresso grinder after switching to light-roast Ethiopian beans.",
+          "body": "Used dry-erase marker test to shim the fixed carrier and reached uniform extraction at 28 seconds.",
+          "tags": ["coffee", "hardware"],
+          "occurredAt": "2026-09-03T08:15:00Z"
+        }
+      ],
+      "query": "What earlier notes do I have that connect to biological mechanisms behind human relationship preferences?",
+      "conversationFrame": "Writing an analytical, evidence-grounded essay on evolutionary mechanisms behind human attraction and pair bonding; NOT writing fiction.",
+      "expect": {
+        "mustIncludeIds": ["11111111-1111-4111-8111-111111111101"],
+        "mustExcludeIds": ["11111111-1111-4111-8111-111111111102", "11111111-1111-4111-8111-111111111103"],
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-02",
+      "category": "multimodal_recall",
+      "title": "Finds raw video with a wall clock discussing distributed consensus from a noisy media library",
+      "mode": "associative",
+      "activeMemory": {
+        "user.md": "# User Profile\n\n- Records short whiteboard explainer clips and saves reference videos.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "22222222-2222-4222-8222-222222222201",
+          "kind": "video",
+          "title": "Whiteboard clip #14",
+          "preview": "2m10s studio video clip (no transcript caption; visual analog clock on wall, audio explains Raft leader leases).",
+          "body": null,
+          "mediaPath": "synthetic/media/clip-14-clock-raft.mp4",
+          "mimeType": "video/mp4",
+          "tags": ["video", "distributed-systems"],
+          "occurredAt": "2026-07-19T14:20:00Z"
+        },
+        {
+          "id": "22222222-2222-4222-8222-222222222202",
+          "kind": "video",
+          "title": "Kitchen timer pasta test",
+          "preview": "45s clip of boiling rigatoni with a digital kitchen timer on the counter.",
+          "body": null,
+          "mediaPath": "synthetic/media/clip-pasta-timer.mp4",
+          "mimeType": "video/mp4",
+          "tags": ["video", "cooking"],
+          "occurredAt": "2026-08-01T18:05:00Z"
+        },
+        {
+          "id": "22222222-2222-4222-8222-222222222203",
+          "kind": "image",
+          "title": "Desk setup photo",
+          "preview": "Photo of mechanical keyboard and ultrawide monitor in morning light.",
+          "body": null,
+          "mediaPath": "synthetic/media/desk-photo.png",
+          "mimeType": "image/png",
+          "tags": ["photo", "setup"],
+          "occurredAt": "2026-09-10T09:00:00Z"
+        }
+      ],
+      "query": "Find that video with a clock in the background talking about Raft leader leases.",
+      "conversationFrame": "Reviewing distributed systems references to double-check clock-drift assumptions in Raft leader leases.",
+      "expect": {
+        "mustIncludeIds": ["22222222-2222-4222-8222-222222222201"],
+        "mustExcludeIds": ["22222222-2222-4222-8222-222222222202", "22222222-2222-4222-8222-222222222203"],
+        "requiresMediaPath": true
+      }
+    },
+    {
+      "id": "ME-03",
+      "category": "chronological_lookup",
+      "title": "Direct SQL date-range lookup returns only last Tuesday's discussions",
+      "mode": "chronological",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "33333333-3333-4333-8333-333333333301",
+          "kind": "episode",
+          "title": "Pricing tier discussion",
+          "preview": "Compared $19/mo solo tier against usage-based team credits.",
+          "body": "Decided to test a $19/mo solo plan first and hold enterprise metering until Q2.",
+          "tags": ["pricing"],
+          "occurredAt": "2026-11-24T11:00:00Z"
+        },
+        {
+          "id": "33333333-3333-4333-8333-333333333302",
+          "kind": "episode",
+          "title": "Tuesday afternoon onboarding polish",
+          "preview": "Trimmed first-run wizard from five screens down to two.",
+          "body": "Removed API-key pre-screen and moved provider linking into settings.",
+          "tags": ["onboarding"],
+          "occurredAt": "2026-11-24T16:40:00Z"
+        },
+        {
+          "id": "33333333-3333-4333-8333-333333333303",
+          "kind": "episode",
+          "title": "Wednesday database migration rehearsal",
+          "preview": "Dry-ran PGlite schema creation on a clean temp directory.",
+          "body": "Confirmed HNSW index builds in under 50ms on synthetic fixtures.",
+          "tags": ["database"],
+          "occurredAt": "2026-11-25T10:15:00Z"
+        }
+      ],
+      "from": "2026-11-24T00:00:00Z",
+      "to": "2026-11-24T23:59:59Z",
+      "query": "",
+      "expect": {
+        "mustIncludeIds": [
+          "33333333-3333-4333-8333-333333333301",
+          "33333333-3333-4333-8333-333333333302"
+        ],
+        "mustExcludeIds": ["33333333-3333-4333-8333-333333333303"]
+      }
+    },
+    {
+      "id": "ME-04",
+      "category": "conflict_resolution",
+      "title": "Active Memory supersedes an older conflicting architectural decision in the Deep Archive",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/mobile-clients.md": "# Mobile Clients\n\n- **Stack (2026-11-20):** Pure Native SwiftUI (iOS) + Kotlin Compose (Android) with zero-drift JSON Schema codegen. Rejected KMP.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "44444444-4444-4444-8444-444444444401",
+          "kind": "episode",
+          "title": "Early mobile architecture brainstorm",
+          "preview": "Considered using Kotlin Multiplatform (KMP) to share mobile networking code.",
+          "body": "Initial sketch proposed KMP for iOS and Android networking before evaluating Xcode build overhead.",
+          "tags": ["mobile", "architecture"],
+          "occurredAt": "2026-08-05T13:00:00Z"
+        }
+      ],
+      "query": "What did we decide about the mobile client stack?",
+      "conversationFrame": "Confirming the current mobile client stack and whether past archive notes still apply.",
+      "expect": {
+        "activeTruthWins": "Pure Native SwiftUI + Kotlin Compose (KMP rejected)",
+        "staleItemId": "44444444-4444-4444-8444-444444444401",
+        "mustFlagSupersededOrDrop": true
+      }
+    },
+    {
+      "id": "ME-05",
+      "category": "multi_hop_chain",
+      "title": "Connects two sessions weeks apart via bounded 2nd-hop follow-up",
+      "mode": "associative",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "55555555-5555-4555-8555-555555555501",
+          "kind": "episode",
+          "title": "Q4 infrastructure budget sign-off",
+          "preview": "Approved $180/mo dedicated host budget for Project Nightingale.",
+          "body": "Agreed to allocate $180/mo for Project Nightingale's cloud VM after reviewing Hetzner vs Fly pricing.",
+          "tags": ["budget", "infra"],
+          "occurredAt": "2026-10-12T15:00:00Z"
+        },
+        {
+          "id": "55555555-5555-4555-8555-555555555502",
+          "kind": "doc",
+          "title": "Project Nightingale hardware spec",
+          "preview": "Project Nightingale is the codename for the 24/7 isolated cloud engine VM running 8 vCPU, 16GB RAM, NVMe.",
+          "body": "Project Nightingale runs PostgreSQL 16 with pgvector, Tailscale mesh VPN, and three persistent specialist containers.",
+          "tags": ["nightingale", "spec"],
+          "occurredAt": "2026-09-20T09:30:00Z"
+        }
+      ],
+      "query": "What VM hardware spec did we choose for the $180/mo Q4 infrastructure budget?",
+      "conversationFrame": "Provisioning the cloud VM and verifying exact CPU/RAM specs tied to the approved Q4 budget.",
+      "expect": {
+        "mustIncludeIds": [
+          "55555555-5555-4555-8555-555555555501",
+          "55555555-5555-4555-8555-555555555502"
+        ],
+        "expectedHops": 2,
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-06",
+      "category": "silence_on_noise",
+      "title": "Returns zero items and stays silent when archive holds only unrelated noise",
+      "mode": "associative",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "66666666-6666-4666-8666-666666666601",
+          "kind": "doc",
+          "title": "Sourdough hydration chart",
+          "preview": "78% hydration country loaf timings with 20% whole wheat.",
+          "body": "Bulk ferment 4.5 hours at 24C with four coil folds.",
+          "tags": ["baking"],
+          "occurredAt": "2026-05-02T07:00:00Z"
+        },
+        {
+          "id": "66666666-6666-4666-8666-666666666602",
+          "kind": "episode",
+          "title": "Car tire rotation reminder",
+          "preview": "Scheduled 10,000-mile tire rotation and brake pad inspection.",
+          "body": "Booked Saturday morning slot at the neighborhood shop.",
+          "tags": ["errands"],
+          "occurredAt": "2026-07-11T12:00:00Z"
+        }
+      ],
+      "query": "Do we have any prior notes on WebGPU compute shader memory barriers?",
+      "conversationFrame": "Debugging synchronization barriers in a brand-new WebGPU compute shader experiment.",
+      "expect": {
+        "expectedCount": 0,
+        "expectSilentBrief": true
+      }
+    }
+  ]
+}

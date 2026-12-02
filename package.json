@@ -25,7 +25,10 @@
     "node": ">=22.19"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.5.2"
+    "@earendil-works/pi-ai": "1.5.2",
+    "@electric-sql/pglite": "^0.6.1",
+    "@electric-sql/pglite-pgvector": "^0.1.1",
+    "pg": "^8.23.1"
   },
   "keywords": [
     "personal-assistant",
