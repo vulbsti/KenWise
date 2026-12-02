@@ -24,6 +24,10 @@ import { useTimeZone, useClock, clock, stamp, nowLine } from "./lib/local-time.m
 import { workerAccountWait } from "./lib/openclaw-worker-adapter.mjs";
 import { AssistantMemoryStore } from "./lib/assistant-memory.mjs";
 import { MemoryLearner, historyView, memoryView, rightNow } from "./lib/ev-memory.mjs";
+import { ActiveMemory } from "./lib/active-memory.mjs";
+import { EmbeddingClient } from "./lib/embeddings.mjs";
+import { DeepArchive } from "./lib/deep-archive.mjs";
+import { ArchiveRetriever, BackgroundScout } from "./lib/archive-retriever.mjs";
 import { Threads } from "./lib/threads.mjs";
 import { Portrait, callReactions, callsLog, latestPortrait, portraitHistory, portraitView, react } from "./lib/portrait.mjs";
 import { assertLoopbackHost, ensurePrivateDirectorySync } from "./lib/file-permissions.mjs";
@@ -45,6 +49,31 @@ const signIns = new SignIns({ connections });
 const assistantWorkerRoot = join(dataRoot, "work");
 const assistantSupervisor = await AssistantSupervisor.open({ store, artifactRoot: join(dataRoot, "files") });
 const assistantMemory = AssistantMemoryStore.open({ store });
+const activeMemory = new ActiveMemory({ root: join(dataRoot, "memory") });
+const embeddingClient = new EmbeddingClient({
+  url: process.env.KENWISE_EMBED_URL || null,
+  model: process.env.KENWISE_EMBED_MODEL || undefined,
+  apiKey: process.env.KENWISE_EMBED_API_KEY || null
+});
+let archivePromise = null;
+function ensureArchive() {
+  if (!archivePromise) {
+    archivePromise = DeepArchive.open({
+      dataDir: join(dataRoot, "archive-pg"),
+      databaseUrl: process.env.DATABASE_URL || null,
+      embeddings: embeddingClient
+    }).then((deepArchive) => {
+      activeMemory.watermarkStore = deepArchive;
+      const archiveRetriever = new ArchiveRetriever({ deepArchive, activeMemory });
+      const backgroundScout = new BackgroundScout({ retriever: archiveRetriever });
+      return { deepArchive, archiveRetriever, backgroundScout };
+    }).catch((error) => {
+      archivePromise = null;
+      throw error;
+    });
+  }
+  return archivePromise;
+}
 const assistantOwnerId = "default-person";
 const portrait = new Portrait({ store, memory: assistantMemory, ownerId: assistantOwnerId });
 const memoryLearner = new MemoryLearner({ memory: assistantMemory, ownerId: assistantOwnerId, changed: () => void portrait.kick() });
@@ -844,6 +873,70 @@ async function handleApi(request, response, url) {
     const { intent, ...saved } = message;
     return json(response, replayed ? 200 : 202, { replayed, message: { ...saved, status: "received" } });
   }
+  if (request.method === "GET" && url.pathname === "/api/v1/memory/index") {
+    return json(response, 200, { path: "INDEX.md", content: activeMemory.index(), files: activeMemory.listFiles() });
+  }
+  if (url.pathname === "/api/v1/memory/file") {
+    if (request.method === "GET") {
+      const relPath = url.searchParams.get("path");
+      if (!relPath) throw Object.assign(new Error("path query parameter is required"), { statusCode: 400, code: "INVALID_MEMORY_PATH" });
+      const file = activeMemory.read(relPath);
+      const includeHistory = url.searchParams.get("history") === "1";
+      return json(response, 200, {
+        ...file,
+        ...(includeHistory ? { history: activeMemory.history(relPath, { includeDiff: url.searchParams.get("diff") === "1" }) } : {})
+      });
+    }
+    if (request.method === "PUT" || request.method === "POST") {
+      const body = await readJson(request);
+      const result = activeMemory.write(body.path, body.content, {
+        rationale: body.rationale ?? null,
+        updateIndex: body.updateIndex !== false
+      });
+      return json(response, 200, result);
+    }
+    if (request.method === "DELETE") {
+      const relPath = url.searchParams.get("path");
+      if (!relPath) throw Object.assign(new Error("path query parameter is required"), { statusCode: 400, code: "INVALID_MEMORY_PATH" });
+      const result = activeMemory.remove(relPath, { rationale: url.searchParams.get("rationale") ?? null });
+      return json(response, 200, result);
+    }
+  }
+  if (url.pathname === "/api/v1/memory/archive/search") {
+    if (request.method === "GET") {
+      const { archiveRetriever } = await ensureArchive();
+      const result = await archiveRetriever.search({
+        mode: url.searchParams.get("mode") || undefined,
+        query: url.searchParams.get("q") ?? "",
+        conversationFrame: url.searchParams.get("frame") ?? "",
+        from: url.searchParams.get("from") || null,
+        to: url.searchParams.get("to") || null,
+        scope: url.searchParams.get("scope") || null,
+        kind: url.searchParams.get("kind") || null,
+        limit: url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : undefined,
+        includeEvents: url.searchParams.get("events") === "1"
+      });
+      return json(response, 200, result);
+    }
+    if (request.method === "POST") {
+      const body = await readJson(request);
+      const { archiveRetriever } = await ensureArchive();
+      const result = await archiveRetriever.search({
+        mode: body.mode || undefined,
+        query: body.query ?? "",
+        conversationFrame: body.conversationFrame ?? "",
+        from: body.from ?? null,
+        to: body.to ?? null,
+        scope: body.scope ?? null,
+        kind: body.kind ?? null,
+        conversationId: body.conversationId ?? null,
+        includeEvents: Boolean(body.includeEvents),
+        limit: body.limit,
+        maxHops: body.maxHops
+      });
+      return json(response, 200, result);
+    }
+  }
   return false;
 }
 
@@ -909,7 +1002,15 @@ const server = createServer(async (request, response) => {
       INVALID_COMMAND_ID: 400,
       CONNECTION_NOT_FOUND: 404,
       CONNECTION_FROM_ENVIRONMENT: 409,
-      INVALID_REACTION: 400
+      INVALID_REACTION: 400,
+      INVALID_MEMORY_PATH: 400,
+      INVALID_MEMORY_CONTENT: 400,
+      MEMORY_FILE_NOT_FOUND: 404,
+      INVALID_ARCHIVE_ITEM: 400,
+      INVALID_ARCHIVE_EVENT: 400,
+      INVALID_TIMESTAMP: 400,
+      INVALID_VECTOR: 400,
+      EMBEDDING_NOT_CONFIGURED: 503
     }[error.code];
     if (!response.headersSent) json(response, error.statusCode ?? codedStatus ?? 500, { error: error.message, code: error.code ?? null });
     else response.end();
@@ -933,6 +1034,12 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     modelLearning.stop();
     for (const stream of streams) stream.end();
     await assistantWorkers.shutdown().catch((error) => console.error(`Worker shutdown failed: ${error.message}`));
+    if (archivePromise) {
+      await archivePromise.then(async ({ deepArchive, backgroundScout }) => {
+        backgroundScout.stop();
+        await deepArchive.close();
+      }).catch(() => {});
+    }
     store.close();
     server.close(() => process.exit(0));
   });
