@@ -52,6 +52,12 @@ enum class ApprovalTier {
 }
 
 @Serializable
+enum class ApprovalDecisionAction {
+    @SerialName("approve") APPROVE,
+    @SerialName("dismiss") DISMISS
+}
+
+@Serializable
 enum class MessageRole {
     @SerialName("user") USER,
     @SerialName("kenwise") KENWISE,
@@ -98,11 +104,70 @@ data class ApprovalCard(
     val agentId: String? = null,
     val tier: ApprovalTier,
     val status: ApprovalStatus,
+    val kind: String? = null,
     val title: String,
     val summary: String,
+    val targetPath: String? = null,
     val previewDiff: String? = null,
+    val executedCount: Int? = null,
     val createdAt: String,
     val resolvedAt: String? = null
+)
+
+@Serializable
+data class ApprovalDecision(
+    val approvalId: String,
+    val decision: ApprovalDecisionAction,
+    val note: String? = null,
+    val decidedAt: String? = null
+)
+
+@Serializable
+data class NodeHello(
+    val nodeId: String,
+    val name: String,
+    val mode: NodeMode,
+    val protocolVersion: String,
+    val hostname: String? = null,
+    val platform: String? = null
+)
+
+@Serializable
+data class NodeHeartbeat(
+    val nodeId: String,
+    val at: String,
+    val activeTasks: Int? = null,
+    val load: Double? = null
+)
+
+@Serializable
+data class NodeTaskDispatch(
+    val taskId: String,
+    val nodeId: String,
+    val agentId: String,
+    val runId: String? = null,
+    val title: String,
+    val payloadJson: String,
+    val dispatchedAt: String
+)
+
+@Serializable
+data class NodeTaskPause(
+    val taskId: String,
+    val nodeId: String,
+    val reason: String,
+    val pausedAt: String
+)
+
+@Serializable
+data class NodeTaskResult(
+    val taskId: String,
+    val nodeId: String,
+    val status: RunStatus,
+    val summary: String? = null,
+    val outputJson: String? = null,
+    val error: String? = null,
+    val completedAt: String
 )
 
 @Serializable
