@@ -28,13 +28,18 @@ function cookieValue(header, name) {
   return null;
 }
 
+export function extractRequestToken(request) {
+  const bearer = /^Bearer\s+(\S+)$/i.exec(String(request.headers.authorization ?? ""))?.[1];
+  return bearer || cookieValue(request.headers.cookie, COOKIE) || null;
+}
+
 export function carriesToken(request, token) {
   const bearer = /^Bearer\s+(\S+)$/i.exec(String(request.headers.authorization ?? ""))?.[1];
   return same(token, bearer) || same(token, cookieValue(request.headers.cookie, COOKIE));
 }
 
-export function sessionCookie(token) {
-  return `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`;
+export function sessionCookie(token, { secure = false } = {}) {
+  return `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/${secure ? "; Secure" : ""}`;
 }
 
 export { same as tokenMatches };

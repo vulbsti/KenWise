@@ -64,8 +64,9 @@
       <button class="opt glass" type="button" data-first="sub"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M4 12h11M11 8l4 4-4 4"></path></svg><b>Sign in</b><span>Use a subscription you already pay for</span></button>
       <button class="opt glass" type="button" data-first="key"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 19a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM11 12l9-9M16 7l3 3"></path></svg><b>Paste a key</b><span>From a provider or a coding plan</span></button>
       <button class="opt glass" type="button" data-first="own"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v6H5zM5 13h14v6H5zM8.5 8h.01M8.5 16h.01"></path></svg><b>Your own endpoint</b><span>Ollama, LM Studio, or any compatible server</span></button>
+      <button class="opt glass" type="button" data-first="cli"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM8 10l3 2-3 2M13 14h3"></path></svg><b>Installed CLI</b><span>Claude Code, Codex, or Gemini CLI for workers</span></button>
     </div>
-    <p class="note">Sign-ins and keys stay on this machine.</p>
+    <p class="note">Sign-ins and keys stay on this machine. <button id="first-remote" class="lnk" type="button" hidden>Have a KenWise Server? Connect instead →</button></p>
   </section>
 
   <aside id="rail" class="rail glass" aria-label="Now">
@@ -220,6 +221,7 @@
         <button type="button" data-stab="models" aria-pressed="true">Models</button>
         <button type="button" data-stab="accounts" aria-pressed="false">Accounts</button>
         <button type="button" data-stab="files" aria-pressed="false">Files</button>
+        <button type="button" data-stab="engine" aria-pressed="false">Engine</button>
         <button type="button" data-stab="look" aria-pressed="false">Look</button>
       </div>
       <button class="ibtn" type="button" data-close aria-label="Close">
@@ -251,6 +253,23 @@
         <section>
           <h3>Connected</h3>
           <div id="accounts-list" class="tile rows"></div>
+        </section>
+        <section id="harnesses-section">
+          <div class="addh"><h3>CLI Subscriptions (Workers &amp; Specialists)</h3><button id="harnesses-rescan" class="lnk" type="button">Rescan</button></div>
+          <p class="why">Use installed subscription CLIs (Claude Code, Codex, Gemini) to run heavy agent work via KenWise's scoped MCP server while keeping direct APIs for fast brain decisions.</p>
+          <div id="harnesses-list" class="tile rows"></div>
+          <div class="field">
+            <label for="harness-preferred">Preferred worker runner</label>
+            <select id="harness-preferred" class="in"></select>
+          </div>
+          <div class="field">
+            <label for="harness-brain">Brain fallback (only when no API key is connected)</label>
+            <select id="harness-brain" class="in">
+              <option value="">Off (recommended)</option>
+              <option value="claude">Claude Code</option>
+              <option value="codex">OpenAI Codex CLI</option>
+            </select>
+          </div>
         </section>
       <section>
         <h3>When a subscription runs out</h3>
@@ -348,6 +367,27 @@
         <form id="hide-form" class="field">
           <input id="hide-path" class="in mono" type="text" maxlength="1000" autocomplete="off" aria-label="Something to hide from agents" placeholder="Something else to hide, such as ~/finance">
         </form>
+      </section>
+     </div>
+     <div class="stab st-engine">
+      <p id="engine-tab-status" class="note" role="status"></p>
+      <section>
+        <h3>Connection</h3>
+        <div id="engine-connection-box" class="tile rows"></div>
+        <div class="acts" id="engine-desktop-acts" hidden>
+          <button id="engine-switch-btn" class="btn primary" type="button">Switch / Connect Engine…</button>
+          <button id="engine-bg-btn" class="btn quiet" type="button" hidden>Keep running in background</button>
+          <button id="engine-node-btn" class="btn quiet" type="button" hidden>Local PC Node</button>
+        </div>
+      </section>
+      <section>
+        <div class="addh"><h3>Pair Another Device</h3><button id="pair-client-btn" class="btn" type="button">Generate pairing code</button></div>
+        <p class="why">Connect a laptop Desktop App or phone to this Engine using a short-lived one-time code and revocable per-device token.</p>
+        <div id="pair-client-out" class="tile box pair-box" hidden></div>
+      </section>
+      <section>
+        <h3>Paired Devices</h3>
+        <div id="clients-list" class="tile rows"></div>
       </section>
      </div>
      <div class="stab st-look">

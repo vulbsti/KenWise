@@ -6,3 +6,4 @@ data/
 *.mp3
 *.webm
 node_modules/
+dist/

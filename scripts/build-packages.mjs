@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const version = pkg.version || "0.1.0";
+const arch = process.env.KENWISE_DEB_ARCH || (process.arch === "arm64" ? "arm64" : "amd64");
+const distDir = join(root, "dist");
+const args = new Set(process.argv.slice(2));
+const buildServer = args.size === 0 || args.has("--server") || args.has("--all");
+const buildDesktop = args.size === 0 || args.has("--desktop") || args.has("--all");
+
+function run(cmd, argv, opts = {}) {
+  execFileSync(cmd, argv, { stdio: "inherit", ...opts });
+}
+
+function writeFile(targetPath, content, mode = 0o644) {
+  mkdirSync(dirname(targetPath), { recursive: true });
+  writeFileSync(targetPath, content, "utf8");
+  chmodSync(targetPath, mode);
+}
+
+function copyEnginePayload(targetRoot) {
+  mkdirSync(targetRoot, { recursive: true });
+  cpSync(join(root, "package.json"), join(targetRoot, "package.json"));
+  if (existsSync(join(root, "package-lock.json"))) {
+    cpSync(join(root, "package-lock.json"), join(targetRoot, "package-lock.json"));
+  }
+  cpSync(join(root, "bin"), join(targetRoot, "bin"), { recursive: true });
+  chmodSync(join(targetRoot, "bin", "kenwise"), 0o755);
+
+  cpSync(join(root, "apps", "engine"), join(targetRoot, "apps", "engine"), {
+    recursive: true,
+    filter: (src) => !src.includes(`${join("apps", "engine", "tests")}`),
+  });
+  chmodSync(join(targetRoot, "apps", "engine", "server.mjs"), 0o755);
+  chmodSync(join(targetRoot, "apps", "engine", "node-client.mjs"), 0o755);
+
+  cpSync(join(root, "apps", "desktop", "renderer"), join(targetRoot, "apps", "desktop", "renderer"), { recursive: true });
+  if (existsSync(join(root, "apps", "worker"))) {
+    cpSync(join(root, "apps", "worker"), join(targetRoot, "apps", "worker"), { recursive: true });
+  }
+  if (existsSync(join(root, "packages", "protocol"))) {
+    cpSync(join(root, "packages", "protocol"), join(targetRoot, "packages", "protocol"), { recursive: true });
+  }
+  if (!existsSync(join(root, "node_modules"))) {
+    throw new Error("Root node_modules missing. Run `npm install` before packaging.");
+  }
+  cpSync(join(root, "node_modules"), join(targetRoot, "node_modules"), { recursive: true, verbatimSymlinks: true });
+}
+
+function buildServerDeb() {
+  const stage = join(distDir, "stage-server");
+  rmSync(stage, { recursive: true, force: true });
+  const appRoot = join(stage, "usr", "lib", "kenwise-server");
+  copyEnginePayload(appRoot);
+
+  mkdirSync(join(stage, "usr", "bin"), { recursive: true });
+  symlinkSync("/usr/lib/kenwise-server/bin/kenwise", join(stage, "usr", "bin", "kenwise-server"));
+
+  writeFile(
+    join(stage, "etc", "kenwise", "server.env"),
+    `# KenWise Headless Server configuration
+EV_HOST=127.0.0.1
+EV_PORT=4317
+EV_PLACE=cloud
+KENWISE_USE_XDG=1
+# Set EV_ALLOWED_ORIGINS when exposing behind a custom TLS reverse proxy (Tailscale *.ts.net works automatically with EV_PLACE=cloud).
+# EV_ALLOWED_ORIGINS=https://kenwise.example.com
+`,
+    0o644
+  );
+
+  writeFile(
+    join(stage, "lib", "systemd", "system", "kenwise-server.service"),
+    `[Unit]
+Description=KenWise Headless Personal Chief-of-Staff Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/usr/lib/kenwise-server
+EnvironmentFile=-/etc/kenwise/server.env
+Environment=EV_DATA_DIR=/var/lib/kenwise
+ExecStart=/usr/bin/env node /usr/lib/kenwise-server/apps/engine/server.mjs
+Restart=on-failure
+RestartSec=3
+StateDirectory=kenwise
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target
+`,
+    0o644
+  );
+
+  writeFile(
+    join(stage, "DEBIAN", "control"),
+    `Package: kenwise-server
+Version: ${version}
+Section: utils
+Priority: optional
+Architecture: ${arch}
+Maintainer: KenWise <dev@kenwise.local>
+Depends: bash, git
+Recommends: tailscale
+Description: KenWise headless personal chief-of-staff engine and CLI
+ Runs the decoupled KenWise Engine (Active Memory, Deep Archive, persistent
+ specialists, ModelRelay, Scoped MCP Server, and paired node/client control
+ plane) on a headless Linux server or VPS without GUI dependencies.
+`,
+    0o644
+  );
+
+  writeFile(join(stage, "DEBIAN", "conffiles"), "/etc/kenwise/server.env\n", 0o644);
+
+  writeFile(
+    join(stage, "DEBIAN", "postinst"),
+    `#!/bin/sh
+set -e
+if command -v update-alternatives >/dev/null 2>&1; then
+  update-alternatives --install /usr/bin/kenwise kenwise /usr/bin/kenwise-server 50
+fi
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload || true
+fi
+`,
+    0o755
+  );
+
+  writeFile(
+    join(stage, "DEBIAN", "prerm"),
+    `#!/bin/sh
+set -e
+if [ "$1" = "remove" ] && command -v update-alternatives >/dev/null 2>&1; then
+  update-alternatives --remove kenwise /usr/bin/kenwise-server || true
+fi
+`,
+    0o755
+  );
+
+  const outDeb = join(distDir, `kenwise-server_${version}_${arch}.deb`);
+  run("dpkg-deb", ["--build", "--root-owner-group", stage, outDeb]);
+  rmSync(stage, { recursive: true, force: true });
+  console.log(`Built ${outDeb}`);
+  return outDeb;
+}
+
+function buildDesktopDeb() {
+  const electronDist = join(root, "apps", "desktop", "node_modules", "electron", "dist");
+  if (!existsSync(join(electronDist, "electron"))) {
+    throw new Error("Electron runtime missing. Run `npm --prefix apps/desktop install` before packaging desktop.");
+  }
+
+  const stage = join(distDir, "stage-desktop");
+  rmSync(stage, { recursive: true, force: true });
+  const optRoot = join(stage, "opt", "KenWise");
+  copyEnginePayload(optRoot);
+
+  // Copy Electron desktop code + bundled runtime into /opt/KenWise
+  for (const name of ["main.mjs", "preload.cjs", "launch.mjs", "connect.html", "package.json"]) {
+    cpSync(join(root, "apps", "desktop", name), join(optRoot, "apps", "desktop", name));
+  }
+  cpSync(join(root, "apps", "desktop", "lib"), join(optRoot, "apps", "desktop", "lib"), { recursive: true });
+  cpSync(electronDist, join(optRoot, "electron"), { recursive: true, verbatimSymlinks: true });
+
+  writeFile(
+    join(stage, "usr", "bin", "kenwise-desktop"),
+    `#!/usr/bin/env bash
+set -euo pipefail
+APP_ROOT="/opt/KenWise"
+ELECTRON="$APP_ROOT/electron/electron"
+EXTRA_ARGS=()
+if [ "\${KENWISE_ELECTRON_SANDBOX:-0}" != "1" ]; then
+  SANDBOX="$APP_ROOT/electron/chrome-sandbox"
+  if [ ! -u "$SANDBOX" ] || [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+    EXTRA_ARGS+=(--no-sandbox)
+  fi
+fi
+export KENWISE_USE_XDG=1
+exec "$ELECTRON" "$APP_ROOT/apps/desktop" "\${EXTRA_ARGS[@]}" "$@"
+`,
+    0o755
+  );
+
+  writeFile(
+    join(stage, "usr", "share", "applications", "kenwise.desktop"),
+    `[Desktop Entry]
+Name=KenWise
+Comment=Personal Chief-of-Staff AI Assistant
+Exec=/usr/bin/kenwise-desktop %u
+Terminal=false
+Type=Application
+Categories=Utility;Office;Development;
+MimeType=x-scheme-handler/kenwise;
+StartupWMClass=KenWise
+`,
+    0o644
+  );
+
+  writeFile(
+    join(stage, "DEBIAN", "control"),
+    `Package: kenwise-desktop
+Version: ${version}
+Section: utils
+Priority: optional
+Architecture: ${arch}
+Maintainer: KenWise <dev@kenwise.local>
+Depends: bash, git, libgtk-3-0 | libgtk-3-0t64, libnss3, libasound2 | libasound2t64, libgbm1
+Description: KenWise Desktop App (bundled Engine + Remote Client + Local PC Node)
+ Batteries-included KenWise Desktop App. Runs the KenWise Engine locally out of
+ the box using XDG user directories (~/.local/share/kenwise), or pairs with a
+ remote kenwise-server via kenwise://connect and optionally runs a sandboxed
+ local execution node.
+`,
+    0o644
+  );
+
+  writeFile(
+    join(stage, "DEBIAN", "postinst"),
+    `#!/bin/sh
+set -e
+if command -v update-alternatives >/dev/null 2>&1; then
+  update-alternatives --install /usr/bin/kenwise kenwise /opt/KenWise/bin/kenwise 80
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications || true
+fi
+`,
+    0o755
+  );
+
+  writeFile(
+    join(stage, "DEBIAN", "prerm"),
+    `#!/bin/sh
+set -e
+if [ "$1" = "remove" ] && command -v update-alternatives >/dev/null 2>&1; then
+  update-alternatives --remove kenwise /opt/KenWise/bin/kenwise || true
+fi
+`,
+    0o755
+  );
+
+  const outDeb = join(distDir, `kenwise-desktop_${version}_${arch}.deb`);
+  run("dpkg-deb", ["--build", "--root-owner-group", stage, outDeb]);
+  rmSync(stage, { recursive: true, force: true });
+  console.log(`Built ${outDeb}`);
+  return outDeb;
+}
+
+mkdirSync(distDir, { recursive: true });
+if (buildServer) buildServerDeb();
+if (buildDesktop) buildDesktopDeb();

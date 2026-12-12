@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Connections, retryAfterMs as readRetryAfter } from "./connections.mjs";
 import { ModelRoutes } from "./model-routes.mjs";
+import { cliBrainTurn } from "./cli-brain-adapter.mjs";
 
 const DEFAULT_MODEL = "opencode-go/gpt-6-luna";
 const RETRY_DELAYS_MS = [1_000, 4_000];
@@ -85,7 +86,9 @@ function listening(fetchImpl, heard, quiet, seen) {
 }
 
 let fallbackModel = null;
+let brainFallbackPicker = null;
 export function useFallbackModel(pick) { fallbackModel = pick; }
+export function useBrainFallback(pick) { brainFallbackPicker = pick; }
 export const currentFallbackModel = () => fallbackModel?.() ?? null;
 const setFor = (role, env) => Boolean(env.EV_MODEL || env[`EV_MODEL_${(ROLES[role] ?? String(role ?? "")).toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`]);
 
@@ -102,6 +105,12 @@ export async function modelTurn({ context, session, code, label, role = label, s
       if (error.wait?.reason === "none" && !spec && !setFor(role, env) && fallbackModel) {
         const other = fallbackModel();
         if (other && `${other.provider}/${other.id}` !== `${asked.provider}/${asked.id}`) { asked = other; continue; }
+      }
+      if (error.wait?.reason === "none" && brainFallbackPicker) {
+        const harness = brainFallbackPicker();
+        if (harness) {
+          return await cliBrainTurn({ harness, context, parse: rest.parse, signal: rest.signal, env });
+        }
       }
       if (!error.paid || noSwitch || !routes.decider?.open(subject, error.limited)) throw error;
       await routes.decider.decide({ subject, limited: error.limited, paid: error.paid, personWaiting: label === "main-agent", title: label, conversationId });

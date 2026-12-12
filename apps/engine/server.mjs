@@ -14,7 +14,7 @@ import { executionPrompt, workBrief } from "./lib/ev-work-prompts.mjs";
 import { takeTurn, taskUpdate, turnPrompt } from "./lib/ev-main-agent.mjs";
 import { createTurn, lookups, workState } from "./lib/ev-tools.mjs";
 import { importSessions } from "./lib/outside-sessions.mjs";
-import { currentRoutes, sessionHeader, tryKey, useConnections, useFallbackModel } from "./lib/ev-model.mjs";
+import { currentRoutes, sessionHeader, tryKey, useBrainFallback, useConnections, useFallbackModel } from "./lib/ev-model.mjs";
 import { Connections } from "./lib/connections.mjs";
 import { SignIns } from "./lib/sign-in.mjs";
 import { ModelRelay } from "./lib/model-relay.mjs";
@@ -33,16 +33,22 @@ import { Threads } from "./lib/threads.mjs";
 import { Portrait, callReactions, callsLog, latestPortrait, portraitHistory, portraitView, react } from "./lib/portrait.mjs";
 import { assertLoopbackHost, ensurePrivateDirectorySync } from "./lib/file-permissions.mjs";
 import { allowedOriginsFromEnv, localRequestRejection } from "./lib/local-request-guard.mjs";
-import { carriesToken, createDaemonToken, sessionCookie, tokenMatches } from "./lib/daemon-token.mjs";
+import { carriesToken, createDaemonToken, extractRequestToken, sessionCookie, tokenMatches } from "./lib/daemon-token.mjs";
 import { containerCli, containerProblem, createFiles, grantsFor, placeFromEnv } from "./lib/place.mjs";
 import { ApprovalManager } from "./lib/approvals.mjs";
 import { NodeManager } from "./lib/node-manager.mjs";
+import { ClientTokenManager } from "./lib/client-tokens.mjs";
+import { HarnessRegistry } from "./lib/harnesses.mjs";
+import { ScopedMcpServer } from "./lib/mcp-server.mjs";
 
 const projectRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const rendererRoot = join(projectRoot, "apps", "desktop", "renderer");
 await loadDotEnv(join(projectRoot, ".env"));
 const configuredHost = assertLoopbackHost(process.env.EV_HOST ?? "127.0.0.1");
-const dataRoot = resolve(process.env.EV_DATA_DIR ?? join(projectRoot, "data"));
+const defaultDataDir = process.env.KENWISE_USE_XDG === "1" || /^\/(?:opt|usr)\//.test(projectRoot)
+  ? join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "kenwise")
+  : join(projectRoot, "data");
+const dataRoot = resolve(process.env.EV_DATA_DIR ?? defaultDataDir);
 ensurePrivateDirectorySync(dataRoot);
 const daemonToken = createDaemonToken({ dataRoot });
 const store = openStore({ path: join(dataRoot, "ev.sqlite") });
@@ -116,13 +122,53 @@ const files = createFiles({
   workFolder,
   changed: (grant, how) => void filesChanged(grant, how)
 });
+const nodeManager = new NodeManager({ store }).start();
 const approvals = new ApprovalManager({
   store,
-  allowedRoots: () => [workFolder, assistantWorkerRoot, ...files.settings().grants.map((grant) => grant.path)]
+  allowedRoots: () => [workFolder, assistantWorkerRoot, ...files.settings().grants.map((grant) => grant.path)],
+  onExecute: async (approval, payload) => {
+    if (approval.kind === "node_file_patch" && payload?.nodeId) {
+      const dispatched = nodeManager.dispatchTask({
+        nodeId: payload.nodeId,
+        agentId: approval.agentId ?? "approval",
+        runId: approval.runId ?? null,
+        title: `Apply approved patch: ${approval.title}`,
+        payload: {
+          kind: "apply_approved_patch",
+          approvalId: approval.approvalId,
+          targetPath: approval.targetPath ?? payload.targetPath,
+          content: payload.content,
+        },
+      });
+      return { ok: true, dispatchedTaskId: dispatched.taskId, nodeId: payload.nodeId, status: dispatched.status };
+    }
+    return { ok: true };
+  },
 });
-const nodeManager = new NodeManager({ store }).start();
+const clientTokens = new ClientTokenManager({ store });
+const harnesses = new HarnessRegistry({ store });
+useBrainFallback(() => harnesses.selectBrainFallback());
 const agentRegistry = new AgentRegistry({ store, agentsRoot: join(dataRoot, "agents") });
-const assistantWorkers = new AssistantWorkerService({ supervisor: assistantSupervisor, workerRoot: assistantWorkerRoot, onTaskSettled: postTaskUpdate, relay: modelRelay, accountWait: workerAccountWait, models: modelGuide, files, agents: agentRegistry });
+const mcpServer = new ScopedMcpServer({
+  activeMemory,
+  lookups: lookups({ store, supervisor: assistantSupervisor, memory: assistantMemory }),
+  approvals,
+  supervisor: assistantSupervisor,
+  ensureArchive,
+});
+const assistantWorkers = new AssistantWorkerService({
+  supervisor: assistantSupervisor,
+  workerRoot: assistantWorkerRoot,
+  onTaskSettled: postTaskUpdate,
+  relay: modelRelay,
+  accountWait: workerAccountWait,
+  models: modelGuide,
+  files,
+  agents: agentRegistry,
+  harnesses,
+  mcpServer,
+  mcpUrl: () => `http://${config.host}:${config.port}/mcp/v1`,
+});
 async function filesChanged(grant, how) {
   const shown = grant.path === files.home ? "~" : grant.path.startsWith(`${files.home}/`) ? `~/${grant.path.slice(files.home.length + 1)}` : grant.path;
   for (const taskId of [...assistantWorkers.activeRuns.keys()]) {
@@ -629,11 +675,11 @@ function bearerToken(request) {
 }
 
 function nodeScopedRouteNodeId(method, pathname) {
-  const match = /^\/api\/v1\/nodes\/([^/]+)\/(heartbeat|offline|tasks(?:\/[^/]+\/complete)?)$/.exec(pathname);
+  const match = /^\/api\/v1\/nodes\/([^/]+)\/(heartbeat|offline|approvals|tasks(?:\/[^/]+\/complete)?)$/.exec(pathname);
   if (!match) return null;
   const [, rawId, tail] = match;
   if (tail === "tasks" && method !== "GET") return null;
-  if ((tail === "heartbeat" || tail === "offline" || tail.endsWith("/complete")) && method !== "POST") return null;
+  if ((tail === "heartbeat" || tail === "offline" || tail === "approvals" || tail.endsWith("/complete")) && method !== "POST") return null;
   return decodeURIComponent(rawId);
 }
 
@@ -710,12 +756,41 @@ async function handleV1ControlPlane(request, response, url) {
   const heartbeatMatch = /^\/api\/v1\/nodes\/([^/]+)\/heartbeat$/.exec(pathname);
   if (heartbeatMatch && method === "POST") {
     const body = await readJson(request).catch(() => ({}));
+    const capabilities = Array.isArray(body.capabilities)
+      ? body.capabilities
+      : typeof body.capabilitiesJson === "string" ? (() => { try { return JSON.parse(body.capabilitiesJson); } catch { return null; } })() : null;
+    const grantedFolders = Array.isArray(body.grantedFolders)
+      ? body.grantedFolders
+      : typeof body.grantedFoldersJson === "string" ? (() => { try { return JSON.parse(body.grantedFoldersJson); } catch { return null; } })() : null;
     const result = nodeManager.heartbeat(decodeURIComponent(heartbeatMatch[1]), {
       protocolVersion: body.protocolVersion ?? null,
       hostname: body.hostname ?? null,
       platform: body.platform ?? null,
+      capabilities,
+      grantedFolders,
     });
     return json(response, 200, result);
+  }
+  const nodeApprovalMatch = /^\/api\/v1\/nodes\/([^/]+)\/approvals$/.exec(pathname);
+  if (nodeApprovalMatch && method === "POST") {
+    const nodeId = decodeURIComponent(nodeApprovalMatch[1]);
+    const node = nodeManager.getNode(nodeId);
+    if (!node) throw Object.assign(new Error(`Node ${nodeId} not found`), { statusCode: 404, code: "NODE_NOT_FOUND" });
+    const body = await readJson(request);
+    const approval = approvals.propose({
+      approvalId: body.approvalId,
+      runId: body.runId ?? null,
+      agentId: body.agentId ?? `node:${nodeId}`,
+      tier: "tier1_confirm",
+      kind: body.kind === "external_action" ? "external_action" : "node_file_patch",
+      title: body.title,
+      summary: body.summary,
+      targetPath: body.targetPath ?? null,
+      previewDiff: body.previewDiff ?? null,
+      payload: { ...(body.payload ?? {}), nodeId },
+      expiresAt: body.expiresAt ?? null,
+    });
+    return json(response, 201, { approval });
   }
   const offlineMatch = /^\/api\/v1\/nodes\/([^/]+)\/offline$/.exec(pathname);
   if (offlineMatch && method === "POST") {
@@ -825,6 +900,53 @@ async function handleV1ControlPlane(request, response, url) {
       return json(response, 200, result);
     }
   }
+  if (pathname === "/api/v1/clients/pair-code" && method === "POST") {
+    const body = await readJson(request).catch(() => ({}));
+    const forwardedProto = String(request.headers["x-forwarded-proto"] ?? "").trim().toLowerCase();
+    const forwardedHost = String(request.headers["x-forwarded-host"] ?? "").trim();
+    const inferredOrigin = forwardedHost
+      ? `${forwardedProto === "https" ? "https" : "http"}://${forwardedHost}`
+      : request.headers.host ? `http://${request.headers.host}` : null;
+    const pairing = clientTokens.createPairCode({
+      label: body.label ?? null,
+      serverUrl: body.serverUrl ?? inferredOrigin,
+      ttlMs: body.ttlMs,
+    });
+    return json(response, 201, pairing);
+  }
+  if (pathname === "/api/v1/clients/exchange" && method === "POST") {
+    const body = await readJson(request);
+    const rateKey = request.socket?.remoteAddress || "global";
+    const exchanged = clientTokens.exchangePairCode({
+      code: body.code,
+      name: body.name,
+      platform: body.platform ?? null,
+      rateKey,
+    });
+    return json(response, 201, exchanged);
+  }
+  if (pathname === "/api/v1/clients" && method === "GET") {
+    return json(response, 200, { clients: clientTokens.listClients() });
+  }
+  const clientMatch = /^\/api\/v1\/clients\/([^/]+)$/.exec(pathname);
+  if (clientMatch && method === "DELETE") {
+    return json(response, 200, clientTokens.revokeClient(decodeURIComponent(clientMatch[1])));
+  }
+
+  if (pathname === "/api/v1/harnesses" && method === "GET") {
+    await harnesses.scanned;
+    return json(response, 200, harnesses.view());
+  }
+  if (pathname === "/api/v1/harnesses" && method === "POST") {
+    await harnesses.scanned;
+    const body = await readJson(request);
+    return json(response, 200, harnesses.update(body));
+  }
+  if (pathname === "/api/v1/harnesses/rescan" && method === "POST") {
+    await harnesses.scan();
+    return json(response, 200, harnesses.view());
+  }
+
   if (method === "GET" && pathname === "/api/v1/agents") {
     return json(response, 200, { agents: agentRegistry.list() });
   }
@@ -871,7 +993,7 @@ async function handleV1ControlPlane(request, response, url) {
 
 async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/health") {
-    return json(response, 200, { ok: true });
+    return json(response, 200, { ok: true, version: "0.1.0", place: files.place, protocolVersion: "1.0.0" });
   }
   if (url.pathname.startsWith("/api/v1/")) {
     return handleV1ControlPlane(request, response, url);
@@ -1170,16 +1292,38 @@ const server = createServer(async (request, response) => {
   try {
     try { url = new URL(request.url, `http://${request.headers.host}`); }
     catch { throw Object.assign(new Error("Invalid request URL"), { statusCode: 400 }); }
+    const isSecureProto = String(request.headers["x-forwarded-proto"] ?? "").trim().toLowerCase() === "https";
+    const isAuthenticatedUser = () => {
+      if (carriesToken(request, daemonToken.token)) return true;
+      const presented = extractRequestToken(request);
+      return Boolean(presented && clientTokens.verifyClientToken(presented));
+    };
     if (url.searchParams.has("token")) {
-      if (!tokenMatches(daemonToken.token, url.searchParams.get("token"))) return json(response, 401, { error: "That link is from an earlier start of EV. Open the link the daemon printed this time.", code: "BAD_TOKEN" });
+      const presented = url.searchParams.get("token");
+      const valid = tokenMatches(daemonToken.token, presented) || Boolean(clientTokens.verifyClientToken(presented));
+      if (!valid) return json(response, 401, { error: "That link is from an earlier start of EV or a revoked client. Open a current link or re-pair.", code: "BAD_TOKEN" });
       url.searchParams.delete("token");
-      response.writeHead(303, { "Set-Cookie": sessionCookie(daemonToken.token), Location: `/${url.pathname.replace(/^\/+/, "")}${url.search}`, "Cache-Control": "no-store" });
+      response.writeHead(303, { "Set-Cookie": sessionCookie(presented, { secure: isSecureProto }), Location: `/${url.pathname.replace(/^\/+/, "")}${url.search}`, "Cache-Control": "no-store" });
       return response.end();
     }
-    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !carriesToken(request, daemonToken.token)) {
+    if (url.pathname === "/mcp/v1" && request.method === "POST") {
+      const token = bearerToken(request);
+      const scope = mcpServer.authenticateToken(token)
+        ?? (tokenMatches(daemonToken.token, token) || clientTokens.verifyClientToken(token) ? mcpServer.adminScope() : null);
+      if (!scope) return json(response, 401, { error: "Valid KenWise MCP bearer token is required", code: "MCP_UNAUTHORIZED" });
+      const body = await readJson(request);
+      const result = await mcpServer.handleRpc(body, scope);
+      if (result.payload === null) {
+        response.writeHead(result.status, { "Cache-Control": "no-store" });
+        return response.end();
+      }
+      return json(response, result.status, result.payload);
+    }
+    const isPublicPairingExchange = request.method === "POST" && url.pathname === "/api/v1/clients/exchange";
+    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !isPublicPairingExchange && !isAuthenticatedUser()) {
       const scopedNodeId = nodeScopedRouteNodeId(request.method, url.pathname);
       if (!scopedNodeId || !nodeManager.verifyNodeToken(scopedNodeId, bearerToken(request))) {
-        return json(response, 401, { error: "Open EV from the link the daemon printed when it started (or send the token in data/api-token as a bearer token).", code: "TOKEN_REQUIRED" });
+        return json(response, 401, { error: "Open EV from the link the daemon printed when it started (or send a paired client token as a bearer token).", code: "TOKEN_REQUIRED" });
       }
     }
     if (url.pathname.startsWith("/api/")) {

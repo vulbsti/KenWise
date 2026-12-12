@@ -8,6 +8,8 @@ export type ApprovalStatus = "pending" | "approved" | "dismissed" | "expired";
 export type ApprovalTier = "tier1_confirm" | "tier2_standing";
 export type ApprovalDecisionAction = "approve" | "dismiss";
 export type MessageRole = "user" | "kenwise" | "agent" | "system";
+export type WorkerRunnerKind = "openclaw" | "cli_claude" | "cli_codex" | "cli_gemini" | "cli_custom";
+export type EngineConnectionMode = "local" | "remote";
 
 export interface NodeStatus {
   nodeId: string;
@@ -15,6 +17,8 @@ export interface NodeStatus {
   mode: NodeMode;
   online: boolean;
   lastSeenAt: string;
+  capabilitiesJson?: string;
+  grantedFoldersJson?: string;
 }
 
 export interface AgentRecord {
@@ -75,6 +79,8 @@ export interface NodeHeartbeat {
   at: string;
   activeTasks?: number;
   load?: number;
+  capabilitiesJson?: string;
+  grantedFoldersJson?: string;
 }
 
 export interface NodeTaskDispatch {
@@ -121,4 +127,32 @@ export interface EngineEventEnvelope {
   approval?: ApprovalCard;
   node?: NodeStatus;
   agent?: AgentRecord;
+}
+
+export interface ClientPairingCode {
+  codeId: string;
+  code: string;
+  expiresAt: string;
+  connectUri?: string;
+  serverUrl?: string;
+}
+
+export interface PairedClient {
+  clientId: string;
+  name: string;
+  platform?: string;
+  createdAt: string;
+  lastSeenAt?: string;
+}
+
+export interface HarnessInfo {
+  id: string;
+  name: string;
+  binary: string;
+  available: boolean;
+  version?: string;
+  enabled: boolean;
+  preferredForWorkers: boolean;
+  brainFallback: boolean;
+  authHint?: string;
 }

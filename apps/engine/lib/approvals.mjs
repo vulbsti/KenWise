@@ -5,7 +5,7 @@ import { codedError, parse } from "./store.mjs";
 
 export const APPROVAL_STATUSES = ["pending", "approved", "dismissed", "expired"];
 export const APPROVAL_TIERS = ["tier1_confirm", "tier2_standing"];
-export const APPROVAL_KINDS = ["file_patch", "external_action"];
+export const APPROVAL_KINDS = ["file_patch", "node_file_patch", "external_action"];
 const MAX_PATCH_BYTES = 2 * 1024 * 1024;
 const MAX_DIFF_CHARS = 32_768;
 
@@ -271,6 +271,20 @@ export class ApprovalManager {
         }
         diff = buildPreviewDiff(before, data.content, basename(resolvedTarget));
       }
+    } else if (kind === "node_file_patch") {
+      if (typeof data.content !== "string" && typeof data.newContent === "string") {
+        data.content = data.newContent;
+      }
+      if (typeof data.content !== "string") {
+        throw codedError("INVALID_APPROVAL", "node_file_patch requires payload.content string", { statusCode: 400 });
+      }
+      if (!data.nodeId || typeof data.nodeId !== "string") {
+        throw codedError("INVALID_APPROVAL", "node_file_patch requires payload.nodeId", { statusCode: 400 });
+      }
+      if (!resolvedTarget || typeof resolvedTarget !== "string" || resolvedTarget.includes("\0") || resolvedTarget.split(/[\\/]/).some((seg) => seg === "..")) {
+        throw codedError("PATH_ESCAPE", "node_file_patch targetPath is invalid", { statusCode: 400 });
+      }
+      data.targetPath = resolvedTarget;
     }
 
     const createdAt = this.nowIso();
