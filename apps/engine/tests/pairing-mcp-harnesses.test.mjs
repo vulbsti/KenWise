@@ -183,3 +183,88 @@ test("HarnessRegistry & CliHarnessRunner: strips vault secrets, streams NDJSON, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("CliHarnessRunner + live HTTP /mcp/v1 round-trip: reads brief/memory, queues approval, then revokes scope", async () => {
+  const { createServer } = await import("node:http");
+  const dir = mkdtempSync(join(tmpdir(), "kenwise-mcp-http-"));
+  const store = openStore({ path: ":memory:" });
+  const activeMemory = new ActiveMemory({ root: join(dir, "memory") });
+  activeMemory.write("user.md", "# User\nAlways prefer minimal diffs.\n", { rationale: "test" });
+  const approvals = new ApprovalManager({ store, allowedRoots: () => [dir] });
+  const mcp = new ScopedMcpServer({ activeMemory, approvals });
+
+  const server = createServer(async (req, res) => {
+    const token = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ""))?.[1] ?? null;
+    const scope = mcp.authenticateToken(token);
+    if (!scope) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: "unauthorized" }));
+    }
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const out = await mcp.handleRpc(body, scope);
+    res.writeHead(out.status, { "Content-Type": "application/json" });
+    res.end(out.payload ? JSON.stringify(out.payload) : "");
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const mcpUrl = `http://127.0.0.1:${port}/mcp/v1`;
+  let capturedToken = null;
+
+  try {
+    const sessionDir = join(dir, "session");
+    const runner = new CliHarnessRunner({
+      harnessId: "claude",
+      binary: process.execPath,
+      taskId: "task-http-mcp",
+      workspacePath: dir,
+      sessionDir,
+      brief: "Audit release checklist",
+      mcpServer: mcp,
+      mcpUrl,
+      invocationBuilder: ({ binary, mcpConfigPath }) => ({
+        command: binary,
+        args: [
+          "-e",
+          `const fs = require("fs");
+           (async () => {
+             const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(mcpConfigPath)}, "utf8"));
+             const srv = cfg.mcpServers.kenwise;
+             const rpc = async (id, method, params = {}) => {
+               const r = await fetch(srv.url, { method: "POST", headers: { "Content-Type": "application/json", ...srv.headers }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+               return r.json();
+             };
+             const brief = await rpc(1, "tools/call", { name: "read_brief", arguments: {} });
+             const mem = await rpc(2, "tools/call", { name: "read_memory", arguments: { path: "user.md" } });
+             const apr = await rpc(3, "tools/call", { name: "request_approval", arguments: { title: "Deploy release", summary: "Push tag v0.1.0" } });
+             const combined = [brief.result.content[0].text, mem.result.content[0].text, apr.result.content[0].text].join(" | ");
+             console.log(JSON.stringify({ type: "result", result: srv.headers.Authorization + "::" + combined, is_error: false }));
+           })().catch((e) => { console.error(e); process.exit(1); });`,
+        ],
+      }),
+    });
+
+    const run = await runner.start({ runId: "run-http-1", prompt: "Run audit" });
+    const result = await run.completion;
+    assert.equal(result.status, "completed");
+    const [authHeader, bodyText] = result.text.split("::");
+    capturedToken = authHeader.replace(/^Bearer\s+/i, "");
+    assert.match(bodyText, /Audit release checklist/);
+    assert.match(bodyText, /Always prefer minimal diffs/);
+    assert.equal(approvals.list({ status: "pending" }).length, 1);
+
+    // After worker exits, the scoped MCP token must be rejected with 401.
+    const after = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${capturedToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list" }),
+    });
+    assert.equal(after.status, 401);
+  } finally {
+    await new Promise((r) => server.close(r));
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

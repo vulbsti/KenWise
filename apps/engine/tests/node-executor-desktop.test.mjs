@@ -125,3 +125,45 @@ test("Desktop config store: XDG paths, safeStorage encryption, kenwise://connect
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("NodeManager + personal_sandbox executor: paused_offline transitions and resumes cleanly once", async () => {
+  const { openStore } = await import("../lib/store.mjs");
+  const { NodeManager } = await import("../lib/node-manager.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "kenwise-node-pause-"));
+  const store = openStore({ path: ":memory:" });
+  try {
+    let now = Date.parse("2026-12-12T12:00:00Z");
+    const mgr = new NodeManager({ store, defaultHeartbeatTtlMs: 10_000, clock: () => now });
+    const { node } = mgr.pair({ name: "Laptop", mode: "personal_sandbox" });
+    mgr.heartbeat(node.nodeId, { capabilities: ["files", "cli:claude"], grantedFolders: [dir] });
+
+    const task = mgr.dispatchTask({ nodeId: node.nodeId, title: "Run sandbox echo", payload: { kind: "echo", msg: "resume-ok" } });
+    assert.equal(task.status, "running");
+
+    // Simulate laptop lid close (heartbeat timeout) -> task pauses cleanly.
+    now += 15_000;
+    const expired = mgr.sweepOffline();
+    assert.equal(expired.length, 1);
+    assert.equal(mgr.getTask(task.taskId).status, "paused_offline");
+
+    // Laptop wakes up -> heartbeat resumes task to running and executor completes it at most once.
+    const resumed = mgr.heartbeat(node.nodeId, { capabilities: ["files", "cli:claude"], grantedFolders: [dir] });
+    assert.equal(resumed.resumedTasks.length, 1);
+    assert.equal(resumed.resumedTasks[0].taskId, task.taskId);
+
+    const executor = createPersonalSandboxExecutor({ sandboxRoot: dir, mode: "personal_sandbox" });
+    const out = await executor.execute(resumed.resumedTasks[0]);
+    const done = mgr.completeTask(node.nodeId, task.taskId, out);
+    assert.equal(done.replayed, false);
+    assert.equal(done.task.status, "completed");
+    assert.equal(done.task.execCount, 1);
+
+    // Replay completion is idempotent.
+    const replay = mgr.completeTask(node.nodeId, task.taskId, out);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.task.execCount, 1);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

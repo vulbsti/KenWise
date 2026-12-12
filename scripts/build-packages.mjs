@@ -106,7 +106,7 @@ Section: utils
 Priority: optional
 Architecture: ${arch}
 Maintainer: KenWise <dev@kenwise.local>
-Depends: bash
+Depends: bash, git
 Recommends: tailscale
 Description: KenWise headless personal chief-of-staff engine and CLI
  Runs the decoupled KenWise Engine (Active Memory, Deep Archive, persistent
@@ -210,7 +210,7 @@ Section: utils
 Priority: optional
 Architecture: ${arch}
 Maintainer: KenWise <dev@kenwise.local>
-Depends: bash, libgtk-3-0 | libgtk-3-0t64, libnss3, libasound2 | libasound2t64, libgbm1
+Depends: bash, git, libgtk-3-0 | libgtk-3-0t64, libnss3, libasound2 | libasound2t64, libgbm1
 Description: KenWise Desktop App (bundled Engine + Remote Client + Local PC Node)
  Batteries-included KenWise Desktop App. Runs the KenWise Engine locally out of
  the box using XDG user directories (~/.local/share/kenwise), or pairs with a
