@@ -1809,12 +1809,13 @@ async function modelsAct(run) {
 }
 
 function settingsTab(name) {
-  root.classList.remove("stab-models", "stab-accounts", "stab-files", "stab-look");
+  root.classList.remove("stab-models", "stab-accounts", "stab-files", "stab-engine", "stab-look");
   root.classList.add(`stab-${name}`);
   for (const tab of $("settings-tabs").querySelectorAll("[data-stab]")) tab.setAttribute("aria-pressed", String(tab.dataset.stab === name));
   if (name === "models") void loadModels();
-  if (name === "accounts") void loadAccounts();
+  if (name === "accounts") { void loadAccounts(); void loadHarnesses(); }
   if (name === "files") void loadFiles();
+  if (name === "engine") void loadEngineTab();
 }
 $("settings-tabs").addEventListener("click", (event) => {
   const button = event.target.closest("[data-stab]");
@@ -1918,7 +1919,8 @@ let heldNow = null;
 function takeHeld(value) { heldNow = value && value.reason ? value : null; renderResting(); }
 
 function renderResting() {
-  root.classList.toggle("view-first", loadedSetup && !setup.connections.length);
+  const hasHarnessBrain = Boolean(harnessesState?.brainFallback && harnessesState.harnesses?.some((h) => h.id === harnessesState.brainFallback && h.available && h.enabled));
+  root.classList.toggle("view-first", loadedSetup && !setup.connections.length && !hasHarnessBrain);
   root.classList.toggle("model-waiting", Boolean(heldNow));
   if (!heldNow) return;
   const { reason, account, until, paid, capUsd } = heldNow;
@@ -2098,8 +2100,211 @@ $("key-form").addEventListener("submit", async (event) => {
 for (const button of document.querySelectorAll("[data-first]")) button.addEventListener("click", (event) => {
   openSheet("sheet-settings", event.currentTarget);
   settingsTab("accounts");
-  addMode(button.dataset.first);
+  if (button.dataset.first === "cli") {
+    addMode("none");
+    void loadHarnesses();
+    requestAnimationFrame(() => $("harnesses-section")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  } else {
+    addMode(button.dataset.first);
+  }
 });
+$("first-remote")?.addEventListener("click", () => {
+  void window.kenwiseDesktop?.openConnectScreen?.({ mode: "remote" });
+});
+
+let harnessesState = { harnesses: [], preferredWorker: "auto", brainFallback: null };
+
+async function harnessCall(path = "", { method = "GET", body } = {}) {
+  const response = await fetch(`/api/v1/harnesses${path}`, {
+    method,
+    cache: "no-store",
+    ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
+  return response.json();
+}
+
+function renderHarnesses() {
+  const list = harnessesState.harnesses ?? [];
+  const box = $("harnesses-list");
+  if (!box) return;
+  box.innerHTML = list.map((h) => {
+    const sub = h.available
+      ? `${h.version ?? "Installed"}${h.authHint ? ` · ${h.authHint}` : ""}`
+      : `Not found on PATH (${h.binary})`;
+    const toggle = h.available
+      ? `<button class="btn ${h.enabled ? "primary" : "quiet"}" type="button" data-harness-toggle="${escapeHtml(h.id)}" data-next="${h.enabled ? "0" : "1"}">${h.enabled ? "Enabled" : "Enable"}</button>`
+      : `<span class="row-s">Unavailable</span>`;
+    return `<div class="row"><div class="row-m"><span class="row-t">${escapeHtml(h.name)}</span><span class="row-s">${escapeHtml(sub)}</span></div>${toggle}</div>`;
+  }).join("") || `<div class="row"><div class="row-m"><span class="row-s">No CLI harnesses detected.</span></div></div>`;
+
+  const pref = $("harness-preferred");
+  if (pref) {
+    const options = [
+      { value: "auto", label: "Auto (OpenClaw default, CLI fallback)" },
+      { value: "openclaw", label: "OpenClaw container" },
+      ...list.filter((h) => h.available && h.enabled).map((h) => ({ value: h.id, label: `${h.name} (CLI subscription)` })),
+    ];
+    pref.innerHTML = options.map((opt) => `<option value="${escapeHtml(opt.value)}">${escapeHtml(opt.label)}</option>`).join("");
+    pref.value = options.some((o) => o.value === harnessesState.preferredWorker) ? harnessesState.preferredWorker : "auto";
+  }
+  const brain = $("harness-brain");
+  if (brain) brain.value = harnessesState.brainFallback ?? "";
+  renderResting();
+}
+
+async function loadHarnesses() {
+  try {
+    harnessesState = await harnessCall();
+    renderHarnesses();
+  } catch (error) {
+    $("accounts-status").textContent = `Could not check local CLIs: ${error.message}`;
+  }
+}
+
+$("harnesses-rescan")?.addEventListener("click", async () => {
+  $("accounts-status").textContent = "Scanning installed CLIs…";
+  try {
+    harnessesState = await harnessCall("/rescan", { method: "POST", body: {} });
+    $("accounts-status").textContent = "";
+    renderHarnesses();
+  } catch (error) { $("accounts-status").textContent = error.message; }
+});
+$("harnesses-list")?.addEventListener("click", async (event) => {
+  const btn = event.target.closest("[data-harness-toggle]");
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    harnessesState = await harnessCall("", { method: "POST", body: { enabled: { [btn.dataset.harnessToggle]: btn.dataset.next === "1" } } });
+    renderHarnesses();
+  } catch (error) { $("accounts-status").textContent = error.message; }
+  finally { btn.disabled = false; }
+});
+$("harness-preferred")?.addEventListener("change", async (event) => {
+  try {
+    harnessesState = await harnessCall("", { method: "POST", body: { preferredWorker: event.target.value } });
+    renderHarnesses();
+  } catch (error) { $("accounts-status").textContent = error.message; }
+});
+$("harness-brain")?.addEventListener("change", async (event) => {
+  try {
+    const val = event.target.value || null;
+    harnessesState = await harnessCall("", { method: "POST", body: { brainFallback: val } });
+    renderHarnesses();
+  } catch (error) { $("accounts-status").textContent = error.message; }
+});
+
+async function loadEngineTab() {
+  const statusEl = $("engine-tab-status");
+  const box = $("engine-connection-box");
+  const acts = $("engine-desktop-acts");
+  if (!box) return;
+  statusEl.textContent = "";
+  try {
+    const [desktopStatus, clientsRes] = await Promise.all([
+      window.kenwiseDesktop?.engineStatus?.().catch(() => null),
+      fetch("/api/v1/clients", { cache: "no-store" }).then((r) => r.ok ? r.json() : { clients: [] }),
+    ]);
+
+    const rows = [];
+    if (desktopStatus) {
+      rows.push(`<div class="row"><div class="row-m"><span class="row-t">${desktopStatus.mode === "remote" ? "Remote Engine" : "Local Engine"}</span><span class="row-s mono">${escapeHtml(desktopStatus.url || location.origin)}</span></div><span class="state node-online"><span class="dot"></span>Connected</span></div>`);
+      if (desktopStatus.mode === "remote") {
+        rows.push(`<div class="row"><div class="row-m"><span class="row-t">Paired Local PC Node</span><span class="row-s">${desktopStatus.nodeActive ? `Active (${escapeHtml(desktopStatus.nodeId || "sandbox")})` : "Disabled"}</span></div><span class="state ${desktopStatus.nodeActive ? "node-online" : "node-offline"}"><span class="dot"></span>${desktopStatus.nodeActive ? "Online" : "Off"}</span></div>`);
+      } else if (desktopStatus.dataDir) {
+        rows.push(`<div class="row"><div class="row-m"><span class="row-t">Local Data Directory</span><span class="row-s mono">${escapeHtml(desktopStatus.dataDir)}</span></div></div>`);
+      }
+      acts.hidden = false;
+      const bgBtn = $("engine-bg-btn");
+      if (bgBtn) {
+        bgBtn.hidden = desktopStatus.mode !== "local" || !desktopStatus.backgroundService?.supported;
+        bgBtn.textContent = desktopStatus.backgroundService?.enabled ? "Disable background service" : "Keep running in background";
+        bgBtn.dataset.enabled = desktopStatus.backgroundService?.enabled ? "1" : "0";
+      }
+      const nodeBtn = $("engine-node-btn");
+      if (nodeBtn) {
+        nodeBtn.hidden = desktopStatus.mode !== "remote";
+        nodeBtn.textContent = desktopStatus.nodeActive ? "Disable Local PC Node" : "Enable Local PC Node";
+        nodeBtn.dataset.enabled = desktopStatus.nodeActive ? "1" : "0";
+      }
+    } else {
+      rows.push(`<div class="row"><div class="row-m"><span class="row-t">KenWise Engine</span><span class="row-s mono">${escapeHtml(location.origin)}</span></div><span class="state node-online"><span class="dot"></span>Connected</span></div>`);
+      acts.hidden = true;
+    }
+    box.innerHTML = rows.join("");
+
+    const clients = clientsRes.clients ?? [];
+    $("clients-list").innerHTML = clients.length
+      ? clients.map((c) => `<div class="row"><div class="row-m"><span class="row-t">${escapeHtml(c.name)}</span><span class="row-s">${escapeHtml(c.platform || "client")} · ${escapeHtml(c.clientId)}${c.lastSeenAt ? ` · seen ${escapeHtml(shortWhen(c.lastSeenAt))}` : ""}</span></div><button class="lnk" type="button" data-revoke-client="${escapeHtml(c.clientId)}">Revoke</button></div>`).join("")
+      : `<div class="row"><div class="row-m"><span class="row-s">No remote desktop or mobile devices paired yet.</span></div></div>`;
+  } catch (error) {
+    statusEl.textContent = `Could not load engine details: ${error.message}`;
+  }
+}
+
+$("engine-switch-btn")?.addEventListener("click", () => void window.kenwiseDesktop?.openConnectScreen?.());
+$("engine-bg-btn")?.addEventListener("click", async (event) => {
+  const btn = event.currentTarget;
+  btn.disabled = true;
+  try {
+    await window.kenwiseDesktop?.toggleBackgroundService?.(btn.dataset.enabled !== "1");
+    await loadEngineTab();
+  } catch (error) { $("engine-tab-status").textContent = error.message; }
+  finally { btn.disabled = false; }
+});
+$("engine-node-btn")?.addEventListener("click", async (event) => {
+  const btn = event.currentTarget;
+  btn.disabled = true;
+  try {
+    await window.kenwiseDesktop?.toggleLocalNode?.({ enabled: btn.dataset.enabled !== "1" });
+    await loadEngineTab();
+  } catch (error) { $("engine-tab-status").textContent = error.message; }
+  finally { btn.disabled = false; }
+});
+$("pair-client-btn")?.addEventListener("click", async (event) => {
+  const btn = event.currentTarget;
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/v1/clients/pair-code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ serverUrl: location.origin }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+    const out = $("pair-client-out");
+    out.hidden = false;
+    out.innerHTML = `
+      <span class="pair-code">${escapeHtml(data.code)}</span>
+      <span class="row-s">Expires ${escapeHtml(shortWhen(data.expiresAt))} · single-use</span>
+      ${data.connectUri ? `<code class="pair-uri">${escapeHtml(data.connectUri)}</code>` : ""}
+      <div class="acts">
+        <button class="btn" type="button" data-copy="${escapeHtml(data.code)}">Copy code</button>
+        ${data.connectUri ? `<button class="btn quiet" type="button" data-copy="${escapeHtml(data.connectUri)}">Copy link</button>` : ""}
+      </div>`;
+  } catch (error) { $("engine-tab-status").textContent = error.message; }
+  finally { btn.disabled = false; }
+});
+$("pair-client-out")?.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-copy]");
+  if (!btn) return;
+  void navigator.clipboard?.writeText(btn.dataset.copy).then(() => {
+    const prev = btn.textContent;
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = prev; }, 1500);
+  }).catch(() => {});
+});
+$("clients-list")?.addEventListener("click", async (event) => {
+  const btn = event.target.closest("[data-revoke-client]");
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/v1/clients/${encodeURIComponent(btn.dataset.revokeClient)}`, { method: "DELETE" });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `HTTP ${res.status}`);
+    await loadEngineTab();
+  } catch (error) { $("engine-tab-status").textContent = error.message; btn.disabled = false; }
+});
+void loadHarnesses();
 $("restbar-allow").addEventListener("click", (event) => {
   event.currentTarget.disabled = true;
   void setupCall("/limit/allow", { method: "POST", body: {} }).catch((error) => showStatus(error.message)).finally(() => { $("restbar-allow").disabled = false; });
@@ -2157,7 +2362,7 @@ function renderControl() {
       <article class="tile approval-card" data-approval-id="${escapeHtml(card.approvalId)}">
         <div class="card-h">
           <span class="card-t">${escapeHtml(card.title)}</span>
-          <span class="badge">${escapeHtml(card.kind === "file_patch" ? "Diff & Apply" : "Tier 1")}</span>
+          <span class="badge">${escapeHtml(card.kind === "file_patch" || card.kind === "node_file_patch" ? "Diff & Apply" : "Tier 1")}</span>
         </div>
         <p class="card-b">${escapeHtml(card.summary)}</p>
         ${card.targetPath ? `<p class="note"><code>${escapeHtml(card.targetPath)}</code></p>` : ""}
@@ -2170,14 +2375,19 @@ function renderControl() {
     : `<p class="note">No pending approvals.</p>`;
 
   elements.nodesList.innerHTML = pairedNodes.length
-    ? pairedNodes.map((node) => `
+    ? pairedNodes.map((node) => {
+      const caps = Array.isArray(node.capabilities) ? node.capabilities : [];
+      const pills = caps.length ? `<div class="cap-pills">${caps.map((cap) => `<span class="cap-pill">${escapeHtml(cap)}</span>`).join("")}</div>` : "";
+      return `
       <div class="row">
         <div class="row-m">
           <span class="row-t">${escapeHtml(node.name)}</span>
           <span class="row-s">${escapeHtml(node.mode === "dedicated" ? "Dedicated host" : "Personal sandbox")}${node.lastSeenAt ? ` · seen ${escapeHtml(shortWhen(node.lastSeenAt))}` : ""}</span>
+          ${pills}
         </div>
         <span class="state ${node.online ? "node-online" : "node-offline"}"><span class="dot"></span>${node.online ? "Online" : "Offline"}</span>
-      </div>`).join("")
+      </div>`;
+    }).join("")
     : `<div class="row"><div class="row-m"><span class="row-s">No paired execution nodes yet.</span></div></div>`;
 
   if (elements.agentsList) {
@@ -2233,6 +2443,8 @@ elements.approvalsList.addEventListener("click", async (event) => {
 });
 
 if (window.kenwiseDesktop) {
+  const firstRemote = $("first-remote");
+  if (firstRemote) firstRemote.hidden = false;
   void window.kenwiseDesktop.engineStatus?.().then((status) => {
     if (!status) return;
     elements.engineStatusBadge.textContent = status.mode === "remote" ? "Remote Engine" : "Local Engine";

@@ -17,8 +17,13 @@ setting() {
   fi
   printf '%s' "${value:-$2}"
 }
-DATA=$(setting EV_DATA_DIR "$KENWISE_HOME/data")
+DEFAULT_DATA="$KENWISE_HOME/data"
+case "$KENWISE_HOME" in
+  /opt/*|/usr/*) DEFAULT_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/kenwise" ;;
+esac
+DATA=$(setting EV_DATA_DIR "$DEFAULT_DATA")
 case $DATA in /*) ;; *) DATA=$KENWISE_HOME/$DATA ;; esac
+HOST=$(setting EV_HOST 127.0.0.1)
 PORT=$(setting EV_PORT 4317)
 PID_FILE=$DATA/kenwise.pid
 LOG_FILE=$DATA/kenwise.log
@@ -121,12 +126,93 @@ import_data() {
   echo "Unpacked into $DATA. Start it with: kenwise start"
 }
 
+api_token() {
+  local token
+  token=$(cat "$DATA/api-token" 2>/dev/null || true)
+  if [ -z "$token" ]; then
+    echo "No api-token found in $DATA. Is the KenWise engine running?" >&2
+    exit 1
+  fi
+  printf '%s' "$token"
+}
+
+pair_client() {
+  local server_url="" label=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --url) server_url=${2:-}; shift 2 ;;
+      --label) label=${2:-}; shift 2 ;;
+      *) server_url=${server_url:-$1}; shift ;;
+    esac
+  done
+  local token payload
+  token=$(api_token)
+  payload=$(node -e 'console.log(JSON.stringify({ ...(process.argv[1] ? { serverUrl: process.argv[1] } : {}), ...(process.argv[2] ? { label: process.argv[2] } : {}) }))' "$server_url" "$label")
+  node -e '
+    const [url, token, body] = process.argv.slice(1);
+    const res = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { console.error(data.error || `HTTP ${res.status}`); process.exit(1); }
+    console.log("One-time pairing code:", data.code);
+    console.log("Expires at:", data.expiresAt);
+    if (data.connectUri) console.log("Connect link:", data.connectUri);
+  ' "http://$HOST:$PORT/api/v1/clients/pair-code" "$token" "$payload"
+}
+
+list_clients() {
+  local token
+  token=$(api_token)
+  node -e '
+    const [url, token] = process.argv.slice(1);
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { console.error(data.error || `HTTP ${res.status}`); process.exit(1); }
+    if (!data.clients?.length) { console.log("No paired clients."); return; }
+    for (const c of data.clients) console.log(`${c.clientId}\t${c.name}\t${c.platform || "-"}\tlast seen ${c.lastSeenAt || c.createdAt}`);
+  ' "http://$HOST:$PORT/api/v1/clients" "$token"
+}
+
+revoke_client() {
+  local id=${1:?Usage: kenwise revoke-client <clientId>}
+  local token
+  token=$(api_token)
+  node -e '
+    const [url, token] = process.argv.slice(1);
+    const res = await fetch(url, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { console.error(data.error || `HTTP ${res.status}`); process.exit(1); }
+    console.log(`Revoked client ${data.clientId}.`);
+  ' "http://$HOST:$PORT/api/v1/clients/$id" "$token"
+}
+
+pair_node() {
+  local name=${1:?Usage: kenwise pair-node <name> [personal_sandbox|dedicated]}
+  local mode=${2:-personal_sandbox}
+  local token payload
+  token=$(api_token)
+  payload=$(node -e 'console.log(JSON.stringify({ name: process.argv[1], mode: process.argv[2] }))' "$name" "$mode")
+  node -e '
+    const [url, token, body] = process.argv.slice(1);
+    const res = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { console.error(data.error || `HTTP ${res.status}`); process.exit(1); }
+    console.log("Node ID:", data.node.nodeId);
+    console.log("Mode:", data.node.mode);
+    console.log("Node Token:", data.token);
+  ' "http://$HOST:$PORT/api/v1/nodes/pair" "$token" "$payload"
+}
+
 case ${1:-help} in
   start) start ;;
   stop) stop ;;
   restart) stop; start ;;
   status) if pid=$(running_pid); then echo "KenWise is running (pid $pid): $(url)"; else echo "KenWise is not running."; exit 1; fi ;;
   desktop|open) running_pid >/dev/null || start; open_desktop "$(url)" ;;
+  pair-client) shift; pair_client "$@" ;;
+  clients) list_clients ;;
+  revoke-client) shift; revoke_client "${1:-}" ;;
+  pair-node) shift; pair_node "$@" ;;
+  node) shift; exec node "$KENWISE_HOME/apps/engine/node-client.mjs" "$@" ;;
   logs) exec tail -n 50 -f "$LOG_FILE" ;;
   run) cd "$KENWISE_HOME" && exec node apps/engine/server.mjs ;;
   update) update ;;
@@ -137,17 +223,22 @@ case ${1:-help} in
     cat <<EOF
 Usage: kenwise <command>
 
-  start     start the headless KenWise engine in the background
-  desktop   start the engine if needed and launch the Electron desktop app
-  stop      stop the engine (work in progress is kept and picked up on the next start)
-  restart   stop, then start
-  status    say whether the engine is running
-  logs      follow the engine's log
-  run       run the headless engine in this terminal
-  update    pull the latest KenWise, reinstall, rebuild the agent image, restart if it was running
-  config    print the path of the settings file
-  export    pack everything KenWise holds into a file, to move it to another machine
-  import    unpack such a file here (into an empty KenWise)
+  start         start the headless KenWise engine in the background
+  desktop       start the engine if needed and launch the Electron desktop app
+  stop          stop the engine (work in progress is kept and picked up on the next start)
+  restart       stop, then start
+  status        say whether the engine is running
+  pair-client   generate a one-time pairing code and kenwise://connect link for a remote desktop app
+  clients       list paired desktop/mobile clients
+  revoke-client revoke a paired client token by clientId
+  pair-node     pair a new remote execution node and print its token
+  node          run the KenWise paired execution node client
+  logs          follow the engine's log
+  run           run the headless engine in this terminal
+  update        pull the latest KenWise, reinstall, rebuild the agent image, restart if it was running
+  config        print the path of the settings file
+  export        pack everything KenWise holds into a file, to move it to another machine
+  import        unpack such a file here (into an empty KenWise)
 
 KenWise lives in $KENWISE_HOME. Its data is in $DATA.
 EOF

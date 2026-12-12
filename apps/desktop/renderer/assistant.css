@@ -546,6 +546,16 @@ body { background: #0a0d13; }
 .ev #limit-allow { white-space: normal; min-height: 38px; height: auto; padding: 8px 14px; text-align: center; }
 .ev .row-t.mono { font-family: var(--mono); font-size: 13px; }
 
+/* Settings: Engine */
+.ev.stab-engine .st-engine { display: flex; }
+.ev #engine-tab-status:empty { display: none; }
+.ev .st-engine .acts { margin-top: 10px; }
+.ev .pair-box { display: flex; flex-direction: column; gap: 10px; }
+.ev .pair-code { font: 600 18px/1.3 var(--mono); letter-spacing: 0.08em; }
+.ev .pair-uri { display: block; padding: 8px 10px; border-radius: 9px; font: 11px/1.45 var(--mono); word-break: break-all; background: rgb(var(--tint) / calc(var(--ga) * .8)); border: 1px solid rgb(var(--edge) / calc(var(--ea) * .8)); color: var(--ink2); }
+.ev .cap-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.ev .cap-pill { font: 11px/1.3 var(--mono); padding: 2px 7px; border-radius: 999px; background: rgb(var(--tint) / calc(var(--ga) * .9)); border: 1px solid rgb(var(--edge) / calc(var(--ea) * .8)); color: var(--ink2); }
+
 /* Approvals & Paired Nodes drawer */
 .ev.sheet-control .scrim { display: block; }
 .ev.sheet-control .sh-control { display: flex; }

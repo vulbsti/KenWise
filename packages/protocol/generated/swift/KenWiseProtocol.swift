@@ -54,12 +54,27 @@ public enum MessageRole: String, Codable, Sendable, Equatable {
     case system = "system"
 }
 
+public enum WorkerRunnerKind: String, Codable, Sendable, Equatable {
+    case openclaw = "openclaw"
+    case cliClaude = "cli_claude"
+    case cliCodex = "cli_codex"
+    case cliGemini = "cli_gemini"
+    case cliCustom = "cli_custom"
+}
+
+public enum EngineConnectionMode: String, Codable, Sendable, Equatable {
+    case local = "local"
+    case remote = "remote"
+}
+
 public struct NodeStatus: Codable, Sendable, Equatable {
     public let nodeId: String
     public let name: String
     public let mode: NodeMode
     public let online: Bool
     public let lastSeenAt: String
+    public let capabilitiesJson: String?
+    public let grantedFoldersJson: String?
 }
 
 public struct AgentRecord: Codable, Sendable, Equatable {
@@ -120,6 +135,8 @@ public struct NodeHeartbeat: Codable, Sendable, Equatable {
     public let at: String
     public let activeTasks: Int?
     public let load: Double?
+    public let capabilitiesJson: String?
+    public let grantedFoldersJson: String?
 }
 
 public struct NodeTaskDispatch: Codable, Sendable, Equatable {
@@ -166,4 +183,32 @@ public struct EngineEventEnvelope: Codable, Sendable, Equatable {
     public let approval: ApprovalCard?
     public let node: NodeStatus?
     public let agent: AgentRecord?
+}
+
+public struct ClientPairingCode: Codable, Sendable, Equatable {
+    public let codeId: String
+    public let code: String
+    public let expiresAt: String
+    public let connectUri: String?
+    public let serverUrl: String?
+}
+
+public struct PairedClient: Codable, Sendable, Equatable {
+    public let clientId: String
+    public let name: String
+    public let platform: String?
+    public let createdAt: String
+    public let lastSeenAt: String?
+}
+
+public struct HarnessInfo: Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let binary: String
+    public let available: Bool
+    public let version: String?
+    public let enabled: Bool
+    public let preferredForWorkers: Bool
+    public let brainFallback: Bool
+    public let authHint: String?
 }

@@ -489,6 +489,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   protocol_version TEXT NOT NULL DEFAULT '1.0.0',
   hostname TEXT,
   platform TEXT,
+  capabilities_json TEXT NOT NULL DEFAULT '[]',
+  granted_folders_json TEXT NOT NULL DEFAULT '[]',
   heartbeat_ttl_ms INTEGER NOT NULL DEFAULT 30000,
   last_seen_at TEXT NOT NULL,
   paired_at TEXT NOT NULL
@@ -509,6 +511,29 @@ CREATE TABLE IF NOT EXISTS node_tasks (
   completed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS node_tasks_node_status ON node_tasks (node_id, status);
+
+-- One-time client pairing codes and revocable per-device client tokens.
+CREATE TABLE IF NOT EXISTS client_pair_codes (
+  code_id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL UNIQUE,
+  label TEXT,
+  server_url TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  client_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS paired_clients (
+  client_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  platform TEXT,
+  token_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_seen_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS paired_clients_active ON paired_clients (revoked_at);
 `;
 
 export const ERASED_TEXT = "[forgotten]";
@@ -550,6 +575,9 @@ export function openStore({ path = ":memory:" } = {}) {
   if (onDisk) ensurePrivateDirectorySync(dirname(path));
   const db = new DatabaseSync(path);
   db.exec(SCHEMA);
+  const nodeCols = new Set(db.prepare("PRAGMA table_info(nodes)").all().map((col) => col.name));
+  if (!nodeCols.has("capabilities_json")) db.exec("ALTER TABLE nodes ADD COLUMN capabilities_json TEXT NOT NULL DEFAULT '[]'");
+  if (!nodeCols.has("granted_folders_json")) db.exec("ALTER TABLE nodes ADD COLUMN granted_folders_json TEXT NOT NULL DEFAULT '[]'");
   if (onDisk) secureDatabaseFilesSync(path);
   let depth = 0;
   let scrubAfterCommit = false;

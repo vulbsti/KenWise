@@ -47,6 +47,17 @@
       "kenwise",
       "agent",
       "system"
+    ],
+    "WorkerRunnerKind": [
+      "openclaw",
+      "cli_claude",
+      "cli_codex",
+      "cli_gemini",
+      "cli_custom"
+    ],
+    "EngineConnectionMode": [
+      "local",
+      "remote"
     ]
   },
   "models": {
@@ -57,7 +68,9 @@
         "name": "string",
         "mode": "NodeMode",
         "online": "boolean",
-        "lastSeenAt": "string"
+        "lastSeenAt": "string",
+        "capabilitiesJson": "string?",
+        "grantedFoldersJson": "string?"
       }
     },
     "AgentRecord": {
@@ -129,7 +142,9 @@
         "nodeId": "string",
         "at": "string",
         "activeTasks": "int?",
-        "load": "number?"
+        "load": "number?",
+        "capabilitiesJson": "string?",
+        "grantedFoldersJson": "string?"
       }
     },
     "NodeTaskDispatch": {
@@ -186,6 +201,40 @@
         "approval": "ApprovalCard?",
         "node": "NodeStatus?",
         "agent": "AgentRecord?"
+      }
+    },
+    "ClientPairingCode": {
+      "required": ["codeId", "code", "expiresAt"],
+      "fields": {
+        "codeId": "string",
+        "code": "string",
+        "expiresAt": "string",
+        "connectUri": "string?",
+        "serverUrl": "string?"
+      }
+    },
+    "PairedClient": {
+      "required": ["clientId", "name", "createdAt"],
+      "fields": {
+        "clientId": "string",
+        "name": "string",
+        "platform": "string?",
+        "createdAt": "string",
+        "lastSeenAt": "string?"
+      }
+    },
+    "HarnessInfo": {
+      "required": ["id", "name", "binary", "available", "enabled", "preferredForWorkers", "brainFallback"],
+      "fields": {
+        "id": "string",
+        "name": "string",
+        "binary": "string",
+        "available": "boolean",
+        "version": "string?",
+        "enabled": "boolean",
+        "preferredForWorkers": "boolean",
+        "brainFallback": "boolean",
+        "authHint": "string?"
       }
     }
   }

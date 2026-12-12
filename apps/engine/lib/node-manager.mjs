@@ -17,6 +17,8 @@ function hashesEqual(expectedHex, givenHex) {
 
 function mapNode(row) {
   if (!row) return null;
+  const capabilities = parse(row.capabilities_json, []);
+  const grantedFolders = parse(row.granted_folders_json, []);
   return {
     nodeId: row.node_id,
     name: row.name,
@@ -25,6 +27,10 @@ function mapNode(row) {
     protocolVersion: row.protocol_version,
     hostname: row.hostname ?? undefined,
     platform: row.platform ?? undefined,
+    capabilities: Array.isArray(capabilities) ? capabilities : [],
+    capabilitiesJson: row.capabilities_json ?? "[]",
+    grantedFolders: Array.isArray(grantedFolders) ? grantedFolders : [],
+    grantedFoldersJson: row.granted_folders_json ?? "[]",
     heartbeatTtlMs: row.heartbeat_ttl_ms,
     lastSeenAt: row.last_seen_at,
     pairedAt: row.paired_at,
@@ -166,9 +172,15 @@ export class NodeManager {
     return this.store.db.prepare("SELECT * FROM nodes ORDER BY paired_at DESC, rowid DESC").all().map(mapNode);
   }
 
-  heartbeat(nodeId, { protocolVersion = null, hostname = null, platform = null } = {}) {
+  heartbeat(nodeId, { protocolVersion = null, hostname = null, platform = null, capabilities = null, grantedFolders = null } = {}) {
     this.sweepOffline();
     const now = this.nowIso();
+    const cleanCaps = Array.isArray(capabilities)
+      ? JSON.stringify(capabilities.map((item) => String(item).trim().slice(0, 80)).filter(Boolean).slice(0, 64))
+      : null;
+    const cleanFolders = Array.isArray(grantedFolders)
+      ? JSON.stringify(grantedFolders.map((item) => String(item).trim().slice(0, 300)).filter(Boolean).slice(0, 64))
+      : null;
     return this.store.tx(() => {
       const row = this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId);
       if (!row) throw codedError("NODE_NOT_FOUND", `Node ${nodeId} not found`, { statusCode: 404 });
@@ -180,9 +192,11 @@ export class NodeManager {
             last_seen_at = ?,
             protocol_version = COALESCE(?, protocol_version),
             hostname = COALESCE(?, hostname),
-            platform = COALESCE(?, platform)
+            platform = COALESCE(?, platform),
+            capabilities_json = COALESCE(?, capabilities_json),
+            granted_folders_json = COALESCE(?, granted_folders_json)
         WHERE node_id = ?
-      `).run(now, protocolVersion, hostname, platform, nodeId);
+      `).run(now, protocolVersion, hostname, platform, cleanCaps, cleanFolders, nodeId);
 
       // Resume paused_offline tasks and start queued tasks now that the node is online.
       const paused = this.store.db.prepare("SELECT task_id FROM node_tasks WHERE node_id = ? AND status = 'paused_offline'").all(nodeId);

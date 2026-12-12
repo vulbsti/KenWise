@@ -8,6 +8,7 @@ import { ensurePrivateDirectorySync, ensurePrivateFileSync } from "./file-permis
 
 import { reviewOpenClawReport } from "./ev-quality-gate.mjs";
 import { OpenClawWorkerAdapter, stopLeftoverRun } from "./openclaw-worker-adapter.mjs";
+import { CliHarnessRunner } from "./cli-harness-runner.mjs";
 import { readTranscript } from "./openclaw-transcript.mjs";
 import { validateOpenClawTaskReport } from "./openclaw-task-report.mjs";
 import { continuationPrompt, executionPrompt, revisionPrompt, steeredPrompt, workBrief, wrapUpPrompt } from "./ev-work-prompts.mjs";
@@ -158,7 +159,10 @@ export class AssistantWorkerService {
     accountWait = () => null,
     models = null,
     files = null,
-    agents = null
+    agents = null,
+    harnesses = null,
+    mcpServer = null,
+    mcpUrl = null
   }) {
     if (!supervisor) throw codedError("INVALID_SERVICE", "supervisor is required");
     if (typeof workerRoot !== "string" || !workerRoot) throw codedError("INVALID_SERVICE", "workerRoot is required");
@@ -182,6 +186,9 @@ export class AssistantWorkerService {
     this.models = models;
     this.files = files;
     this.agents = agents;
+    this.harnesses = harnesses;
+    this.mcpServer = mcpServer;
+    this.mcpUrl = typeof mcpUrl === "function" ? mcpUrl : () => mcpUrl;
     this.specialistWaiters = new Map();
     this.activeRuns = new Map();
     this.reviewer = reviewer;
@@ -193,6 +200,22 @@ export class AssistantWorkerService {
     this.started = false;
     this.stopping = false;
     this.adapterFactory = adapterFactory ?? (({ task, workspacePath, sessionDir }) => {
+      const selectedHarness = this.harnesses?.selectForWork(task, { containerAvailable: Boolean(this.openClawSandbox) }) ?? null;
+      if (selectedHarness) {
+        return new CliHarnessRunner({
+          harnessId: selectedHarness.id,
+          binary: selectedHarness.binary,
+          taskId: task.taskId,
+          agentId: task.input.metadata?.agentId ?? null,
+          workspacePath,
+          sessionDir,
+          brief: task.input.metadata?.brief ?? task.input.metadata?.sourceRequest ?? task.input.prompt,
+          stallMs: this.stallMs,
+          dedicated: this.files?.place === "cloud",
+          mcpServer: this.mcpServer,
+          mcpUrl: this.mcpUrl(),
+        });
+      }
       const agentId = task.input.metadata?.agentId ?? null;
       const specialist = agentId && this.agents ? this.agents.get(agentId) : null;
       const specialistDir = specialist?.archetype === "openclaw_specialist" ? specialist.dir : null;
@@ -519,7 +542,7 @@ export class AssistantWorkerService {
     let result = await this._runSteerable(active, prompt, options);
     for (let restart = 1; active.isGeneral && ["failed", "stalled"].includes(result?.status) && restart <= RESTARTS_BEFORE_ASKING; restart++) {
       if (active.stopRequested || active.shutdownRequested) break;
-      const wait = this.accountWait(active.adapter?.model, active.task?.taskId ?? null);
+      const wait = active.adapter instanceof CliHarnessRunner ? null : this.accountWait(active.adapter?.model, active.task?.taskId ?? null);
       if (wait) {
         await this._holdForAccount(active, wait, "the agent");
         restart--;

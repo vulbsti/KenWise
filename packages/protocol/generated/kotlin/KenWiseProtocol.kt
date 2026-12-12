@@ -66,12 +66,29 @@ enum class MessageRole {
 }
 
 @Serializable
+enum class WorkerRunnerKind {
+    @SerialName("openclaw") OPENCLAW,
+    @SerialName("cli_claude") CLI_CLAUDE,
+    @SerialName("cli_codex") CLI_CODEX,
+    @SerialName("cli_gemini") CLI_GEMINI,
+    @SerialName("cli_custom") CLI_CUSTOM
+}
+
+@Serializable
+enum class EngineConnectionMode {
+    @SerialName("local") LOCAL,
+    @SerialName("remote") REMOTE
+}
+
+@Serializable
 data class NodeStatus(
     val nodeId: String,
     val name: String,
     val mode: NodeMode,
     val online: Boolean,
-    val lastSeenAt: String
+    val lastSeenAt: String,
+    val capabilitiesJson: String? = null,
+    val grantedFoldersJson: String? = null
 )
 
 @Serializable
@@ -137,7 +154,9 @@ data class NodeHeartbeat(
     val nodeId: String,
     val at: String,
     val activeTasks: Int? = null,
-    val load: Double? = null
+    val load: Double? = null,
+    val capabilitiesJson: String? = null,
+    val grantedFoldersJson: String? = null
 )
 
 @Serializable
@@ -189,4 +208,35 @@ data class EngineEventEnvelope(
     val approval: ApprovalCard? = null,
     val node: NodeStatus? = null,
     val agent: AgentRecord? = null
+)
+
+@Serializable
+data class ClientPairingCode(
+    val codeId: String,
+    val code: String,
+    val expiresAt: String,
+    val connectUri: String? = null,
+    val serverUrl: String? = null
+)
+
+@Serializable
+data class PairedClient(
+    val clientId: String,
+    val name: String,
+    val platform: String? = null,
+    val createdAt: String,
+    val lastSeenAt: String? = null
+)
+
+@Serializable
+data class HarnessInfo(
+    val id: String,
+    val name: String,
+    val binary: String,
+    val available: Boolean,
+    val version: String? = null,
+    val enabled: Boolean,
+    val preferredForWorkers: Boolean,
+    val brainFallback: Boolean,
+    val authHint: String? = null
 )
