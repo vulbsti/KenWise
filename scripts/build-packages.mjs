@@ -23,6 +23,16 @@ function writeFile(targetPath, content, mode = 0o644) {
   chmodSync(targetPath, mode);
 }
 
+let rendererBuilt = false;
+function ensureRendererDist() {
+  const rendererDist = join(root, "apps", "desktop", "renderer-dist");
+  if (!rendererBuilt) {
+    run("npm", ["--prefix", join(root, "apps", "desktop"), "run", "build"], { cwd: root });
+    rendererBuilt = true;
+  }
+  return rendererDist;
+}
+
 function copyEnginePayload(targetRoot) {
   mkdirSync(targetRoot, { recursive: true });
   cpSync(join(root, "package.json"), join(targetRoot, "package.json"));
@@ -39,7 +49,8 @@ function copyEnginePayload(targetRoot) {
   chmodSync(join(targetRoot, "apps", "engine", "server.mjs"), 0o755);
   chmodSync(join(targetRoot, "apps", "engine", "node-client.mjs"), 0o755);
 
-  cpSync(join(root, "apps", "desktop", "renderer"), join(targetRoot, "apps", "desktop", "renderer"), { recursive: true });
+  const rendererDist = ensureRendererDist();
+  cpSync(rendererDist, join(targetRoot, "apps", "desktop", "renderer-dist"), { recursive: true });
   if (existsSync(join(root, "apps", "worker"))) {
     cpSync(join(root, "apps", "worker"), join(targetRoot, "apps", "worker"), { recursive: true });
   }
@@ -162,7 +173,7 @@ function buildDesktopDeb() {
   copyEnginePayload(optRoot);
 
   // Copy Electron desktop code + bundled runtime into /opt/KenWise
-  for (const name of ["main.mjs", "preload.cjs", "launch.mjs", "connect.html", "package.json"]) {
+  for (const name of ["main.mjs", "preload.cjs", "launch.mjs", "connect.html", "quick-capture.html", "package.json"]) {
     cpSync(join(root, "apps", "desktop", name), join(optRoot, "apps", "desktop", name));
   }
   cpSync(join(root, "apps", "desktop", "lib"), join(optRoot, "apps", "desktop", "lib"), { recursive: true });
@@ -181,6 +192,7 @@ if [ "\${KENWISE_ELECTRON_SANDBOX:-0}" != "1" ]; then
     EXTRA_ARGS+=(--no-sandbox)
   fi
 fi
+unset ELECTRON_RUN_AS_NODE
 export KENWISE_USE_XDG=1
 exec "$ELECTRON" "$APP_ROOT/apps/desktop" "\${EXTRA_ARGS[@]}" "$@"
 `,

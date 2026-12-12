@@ -10,6 +10,10 @@ export type ApprovalDecisionAction = "approve" | "dismiss";
 export type MessageRole = "user" | "kenwise" | "agent" | "system";
 export type WorkerRunnerKind = "openclaw" | "cli_claude" | "cli_codex" | "cli_gemini" | "cli_custom";
 export type EngineConnectionMode = "local" | "remote";
+export type ToolStatusState = "running" | "done" | "error";
+export type ScheduleKind = "morning_brief" | "reminder" | "routine" | "consolidation";
+export type ActionCardStatus = "pending" | "accepted" | "dismissed";
+export type AttachmentKind = "image" | "audio" | "video" | "file";
 
 export interface NodeStatus {
   nodeId: string;
@@ -127,6 +131,77 @@ export interface EngineEventEnvelope {
   approval?: ApprovalCard;
   node?: NodeStatus;
   agent?: AgentRecord;
+  assistantDelta?: AssistantDeltaEvent;
+  toolStatus?: ToolStatusEvent;
+  actionCard?: ActionCard;
+  schedule?: Schedule;
+  project?: Project;
+  attachment?: Attachment;
+}
+
+export interface AssistantDeltaEvent {
+  conversationId: string;
+  messageId: string;
+  delta: string;
+  done: boolean;
+}
+
+export interface ToolStatusEvent {
+  conversationId: string;
+  tool: string;
+  label: string;
+  state: ToolStatusState;
+}
+
+export interface Project {
+  projectId: string;
+  slug: string;
+  title: string;
+  description: string;
+  folderPath?: string;
+  memoryPath: string;
+  specialistId?: string;
+  conversationId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Schedule {
+  scheduleId: string;
+  name: string;
+  kind: ScheduleKind;
+  cron: string;
+  prompt: string;
+  agentId?: string;
+  projectId?: string;
+  enabled: boolean;
+  lastRunAt?: string;
+  nextRunAt?: string;
+  lastOutcome?: string;
+}
+
+export interface ActionCard {
+  cardId: string;
+  conversationId: string;
+  title: string;
+  summary: string;
+  kind: string;
+  actionLabel: string;
+  payloadJson: string;
+  status: ActionCardStatus;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface Attachment {
+  attachmentId: string;
+  conversationId: string;
+  filename: string;
+  mimeType: string;
+  bytes: number;
+  mediaPath: string;
+  kind: AttachmentKind;
+  createdAt: string;
 }
 
 export interface ClientPairingCode {

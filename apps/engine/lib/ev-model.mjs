@@ -19,20 +19,20 @@ const ROLES = { "main-agent": "EV", "quality-gate": "REVIEWER", memory: "LEARNER
 
 export function modelFor(role, env = process.env) {
   const name = (ROLES[role] ?? String(role ?? "")).toUpperCase().replace(/[^A-Z0-9]+/g, "_");
-  return (name && env[`EV_MODEL_${name}`]) || env.EV_MODEL || DEFAULT_MODEL;
+  return (name && (env[`KENWISE_MODEL_${name}`] || env[`EV_MODEL_${name}`])) || env.KENWISE_MODEL || env.EV_MODEL || DEFAULT_MODEL;
 }
 
-export function modelSettings(env = process.env, spec = env.EV_MODEL || DEFAULT_MODEL) {
+export function modelSettings(env = process.env, spec = env.KENWISE_MODEL || env.EV_MODEL || DEFAULT_MODEL) {
   const slash = spec.indexOf("/");
   const provider = slash < 0 ? "opencode-go" : spec.slice(0, slash);
   const id = slash < 0 ? spec : spec.slice(slash + 1);
   const known = connections.models.getModel(provider, id);
-  const url = env.EV_MODEL_URL?.replace(/\/$/, "");
+  const url = (env.KENWISE_MODEL_URL || env.EV_MODEL_URL)?.replace(/\/$/, "");
   if (!url) {
     if (known) return known;
-    throw configError(connections.models.getProvider(provider) ? `${provider} has no model "${id}"` : `pi-ai does not know the provider "${provider}"; set EV_MODEL_URL and EV_MODEL_API to reach ${spec}`);
+    throw configError(connections.models.getProvider(provider) ? `${provider} has no model "${id}"` : `pi-ai does not know the provider "${provider}"; set KENWISE_MODEL_URL and KENWISE_MODEL_API to reach ${spec}`);
   }
-  const api = env.EV_MODEL_API || known?.api;
+  const api = env.KENWISE_MODEL_API || env.EV_MODEL_API || known?.api;
   if (!APIS.includes(api)) throw configError(`EV_MODEL_API must be one of ${APIS.join(", ")}${api ? `, not "${api}"` : ` for ${spec}`}`);
   if (known && api === known.api) return { ...known, baseUrl: url };
   return { id, name: id, provider, api, baseUrl: url, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 32_000 };
@@ -48,7 +48,18 @@ export function sessionHeader(seed) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export const userMessage = (text) => ({ role: "user", content: text, timestamp: Date.now() });
+export const userMessage = (text, timestamp = Date.now()) => ({ role: "user", content: text, timestamp });
+
+export const assistantMessage = (text, timestamp = Date.now()) => ({
+  role: "assistant",
+  content: [{ type: "text", text: String(text ?? "") }],
+  api: "history",
+  provider: "history",
+  model: "history",
+  usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  stopReason: "stop",
+  timestamp
+});
 
 export const toolResult = (call, text, isError = false) => ({ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: String(text) }], isError, timestamp: Date.now() });
 
@@ -90,7 +101,7 @@ let brainFallbackPicker = null;
 export function useFallbackModel(pick) { fallbackModel = pick; }
 export function useBrainFallback(pick) { brainFallbackPicker = pick; }
 export const currentFallbackModel = () => fallbackModel?.() ?? null;
-const setFor = (role, env) => Boolean(env.EV_MODEL || env[`EV_MODEL_${(ROLES[role] ?? String(role ?? "")).toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`]);
+const setFor = (role, env) => Boolean(env.KENWISE_MODEL || env.EV_MODEL || env[`KENWISE_MODEL_${(ROLES[role] ?? String(role ?? "")).toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`] || env[`EV_MODEL_${(ROLES[role] ?? String(role ?? "")).toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`]);
 
 export async function modelTurn({ context, session, code, label, role = label, spec = null, apiKey, env = process.env, workId = null, conversationId = null, noSwitch = false, ...rest }) {
   let asked;
@@ -109,7 +120,11 @@ export async function modelTurn({ context, session, code, label, role = label, s
       if (error.wait?.reason === "none" && brainFallbackPicker) {
         const harness = brainFallbackPicker();
         if (harness) {
-          return await cliBrainTurn({ harness, context, parse: rest.parse, signal: rest.signal, env });
+          const result = await cliBrainTurn({ harness, context, parse: rest.parse, signal: rest.signal, env });
+          if (typeof rest.onDelta === "function" && result.text && !result.toolCalls?.length) {
+            try { rest.onDelta(result.text); } catch {}
+          }
+          return result;
         }
       }
       if (!error.paid || noSwitch || !routes.decider?.open(subject, error.limited)) throw error;
@@ -124,7 +139,7 @@ export async function modelTurn({ context, session, code, label, role = label, s
 
 const reroute = (connection) => Object.assign(new Error(`${connection.provider} can no longer be used for now`), { reroute: true });
 
-async function turnOn({ context, parse = (text) => text, session, code, label, silenceMs = SILENCE_MS, apiKey, fetchImpl, signal, retryDelaysMs = RETRY_DELAYS_MS, workId, model, account }) {
+async function turnOn({ context, parse = (text) => text, session, code, label, silenceMs = SILENCE_MS, apiKey, fetchImpl, signal, retryDelaysMs = RETRY_DELAYS_MS, workId, model, account, onDelta = null }) {
   if (account?.method === "oauth") {
     try { await providerFor(model).getAuth(model, { signal }); }
     catch (error) { connections.needsSignIn(account, error.message); throw reroute(account); }
@@ -153,9 +168,11 @@ async function turnOn({ context, parse = (text) => text, session, code, label, s
     heard();
     let message;
     try {
-      message = await providerFor(model).complete(model, context, {
+      const provider = providerFor(model);
+      const streamOptions = {
         ...(apiKey ? { apiKey } : {}), ...(model.maxTokens > 0 ? { maxTokens: model.maxTokens } : {}), sessionId: session, maxRetries: 0,
         signal: AbortSignal.any([quiet.signal, ...(signal ? [signal] : [])]),
+        // Preserve "ev-" prefix for verify/lib/protocol.mjs roleOf() compatibility.
         identity: { userAgent: { custom: `ev-${label}/0.2` } },
         fetch: listening(fetchImpl, heard, quiet.signal, (response) => {
           status = response.status;
@@ -163,12 +180,44 @@ async function turnOn({ context, parse = (text) => text, session, code, label, s
           resetMs = readRetryAfter(response.headers?.get?.("retry-after"));
           retryAfterMs = Math.min(resetMs, LONGEST_RETRY_MS);
         })
-      });
+      };
+      let streamed = false;
+      if (typeof onDelta === "function" && typeof provider.stream === "function") {
+        streamed = true;
+        const eventStream = provider.stream(model, context, streamOptions);
+        let finalMessage = null;
+        for await (const event of eventStream) {
+          heard();
+          if (event.type === "text_delta" && event.delta) {
+            try { onDelta(event.delta); } catch {}
+          } else if (event.type === "done") {
+            finalMessage = event.message;
+          } else if (event.type === "error") {
+            finalMessage = event.error;
+          }
+        }
+        message = finalMessage ?? (typeof eventStream.result === "function" ? await eventStream.result() : null);
+      } else {
+        message = await provider.complete(model, context, streamOptions);
+      }
+      if (!streamed && typeof onDelta === "function" && message && message.stopReason !== "error" && message.stopReason !== "aborted") {
+        const fallbackText = message.content?.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim();
+        const hasTools = message.content?.some((part) => part.type === "toolCall");
+        if (fallbackText && !hasTools) {
+          try { onDelta(fallbackText); } catch {}
+        }
+      }
     } finally { ended = true; clearTimeout(timer); }
     if (signal?.aborted) { log("aborted", attempt + 1); throw signal.reason; }
+    if (!message) {
+      const why = quiet.signal.aborted ? quiet.signal.reason.message : "stream ended without a final message";
+      failure = Object.assign(new Error(`${label} model call failed${status >= 400 ? ` (HTTP ${status})` : ""}: ${String(why).replace(/\s+/g, " ").slice(0, 300)}`), { code, status: status >= 400 ? status : null, retryAfterMs, resetMs });
+      continue;
+    }
+    const content = Array.isArray(message.content) ? message.content : [];
     const usage = { input: (message.usage?.input ?? 0) + (message.usage?.cacheRead ?? 0) + (message.usage?.cacheWrite ?? 0), output: message.usage?.output ?? 0, cached: message.usage?.cacheRead ?? 0 };
-    const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim();
-    const toolCalls = message.content.filter((part) => part.type === "toolCall");
+    const text = content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim();
+    const toolCalls = content.filter((part) => part.type === "toolCall");
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       const why = quiet.signal.aborted ? quiet.signal.reason.message : message.errorMessage ?? message.stopReason;
       failure = Object.assign(new Error(`${label} model call failed${status >= 400 ? ` (HTTP ${status})` : ""}: ${String(why).replace(/\s+/g, " ").slice(0, 300)}`), { code, status: status >= 400 ? status : null, retryAfterMs, resetMs });
@@ -203,7 +252,7 @@ export async function tryKey(providerId, key, { env = process.env, fetchImpl } =
     connections.ensureProvider(providerId);
     model = [...connections.models.getModels(providerId)].sort((a, b) => (a.cost?.input ?? 0) - (b.cost?.input ?? 0))[0] ?? null;
   }
-  if (!model) return { ok: false, status: null, error: `EV knows no model of ${providerId} to try the key on` };
+  if (!model) return { ok: false, status: null, error: `KenWise knows no model of ${providerId} to try the key on` };
   let status = null;
   const message = await providerFor(model).complete(model, { messages: [userMessage("Reply with the word ok.")] }, {
     ...(key || !connections.isOwn(providerId) ? { apiKey: key } : {}), maxTokens: 16, maxRetries: 0, signal: AbortSignal.timeout(60_000),

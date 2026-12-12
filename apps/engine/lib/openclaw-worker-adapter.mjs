@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, watch } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { currentFallbackModel, currentRoutes, modelSettings } from "./ev-model.mjs";
@@ -15,37 +15,70 @@ const containers = () => (cli ??= containerCli());
 
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const OPENCLAW_TURN_SECONDS = 7 * 24 * 60 * 60;
+const DEFAULT_INIT_ARGS = Object.freeze(["--init"]);
 const DEFAULT_SECURITY_ARGS = Object.freeze(["--security-opt", "no-new-privileges"]);
-const securityArgsCache = new Map();
-export const workerModel = () => modelSettings(process.env, process.env.EV_OPENCLAW_MODEL || undefined);
+const runtimeProbeCache = new Map();
 const RELAY_PORT_IN_CONTAINER = 4319;
+
+export function workerModel(env = process.env) {
+  if (env.EV_OPENCLAW_MODEL || env.EV_MODEL) {
+    return modelSettings(env, env.EV_OPENCLAW_MODEL || env.EV_MODEL);
+  }
+  const connected = currentRoutes().fallback?.() ?? currentFallbackModel();
+  if (connected) return connected;
+  return modelSettings(env);
+}
 
 function probeRun(cli, args) {
   return new Promise((resolve) => {
     const child = spawn(cli, args, { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
-    const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} resolve({ ok: false, stderr: "timeout" }); }, 8_000);
+    const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} resolve({ ok: false, stderr: "timeout" }); }, 5_000);
     timer.unref?.();
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.on("error", (error) => { clearTimeout(timer); resolve({ ok: false, stderr: error.message }); });
-    child.on("close", (code) => { clearTimeout(timer); resolve({ ok: code === 0, stderr }); });
+    child.on("close", (code) => { clearTimeout(timer); resolve({ ok: code === 0, stderr: stderr.trim() }); });
   });
 }
 
-// Ubuntu Core 24 / snap Docker AppArmor profiles reject --security-opt no-new-privileges
-// under non-root --user. Probe once per runtime/image and drop only that flag if verified.
-export async function probeSecurityArgs(cli, image, { runner = probeRun, uid = process.getuid?.() ?? 1000, gid = process.getgid?.() ?? 1000 } = {}) {
+// Probe strongest working container isolation flags once per (cli, image).
+// Fixes Ubuntu Core 24 / snap Docker where `--init` + `--security-opt no-new-privileges`
+// fails with `exec /sbin/docker-init: operation not permitted` (exit 255) by preferring
+// dropping `--init` first while preserving `no-new-privileges` and `--cap-drop ALL`.
+export async function probeContainerRuntime(cli, image, { runner = probeRun, uid = process.getuid?.() ?? 1000, gid = process.getgid?.() ?? 1000 } = {}) {
   const key = `${cli}\0${image}`;
-  if (runner === probeRun && securityArgsCache.has(key)) return securityArgsCache.get(key);
-  const base = ["run", "--rm", "--init", "--user", `${uid}:${gid}`, ...(isPodman(cli) ? ["--userns=keep-id"] : []), "--cap-drop", "ALL"];
-  const strict = await runner(cli, [...base, ...DEFAULT_SECURITY_ARGS, image, "true"]);
-  let selected = [...DEFAULT_SECURITY_ARGS];
-  if (!strict.ok && /operation not permitted/i.test(strict.stderr)) {
-    const withoutNnp = await runner(cli, [...base, image, "true"]);
-    if (withoutNnp.ok) selected = [];
+  if (runner === probeRun && runtimeProbeCache.has(key)) return runtimeProbeCache.get(key);
+  const base = ["run", "--rm", "--user", `${uid}:${gid}`, ...(isPodman(cli) ? ["--userns=keep-id"] : []), "--cap-drop", "ALL"];
+  const candidates = [
+    { profile: "strict", initArgs: [...DEFAULT_INIT_ARGS], securityArgs: [...DEFAULT_SECURITY_ARGS] },
+    { profile: "no-init", initArgs: [], securityArgs: [...DEFAULT_SECURITY_ARGS] },
+    { profile: "no-nnp", initArgs: [...DEFAULT_INIT_ARGS], securityArgs: [] },
+    { profile: "cap-drop-only", initArgs: [], securityArgs: [] },
+  ];
+  let lastStderr = "";
+  for (const candidate of candidates) {
+    const res = await runner(cli, [...base, ...candidate.initArgs, ...candidate.securityArgs, image, "true"]);
+    if (res.ok) {
+      const result = { ok: true, ...candidate, error: null };
+      if (runner === probeRun) runtimeProbeCache.set(key, result);
+      return result;
+    }
+    lastStderr = res.stderr || lastStderr;
   }
-  if (runner === probeRun) securityArgsCache.set(key, selected);
-  return selected;
+  const failed = {
+    ok: false,
+    profile: null,
+    initArgs: [...DEFAULT_INIT_ARGS],
+    securityArgs: [...DEFAULT_SECURITY_ARGS],
+    error: `Container launch probe failed for "${cli}" image "${image}": ${lastStderr || "non-zero exit"}. Check Docker/Podman daemon permissions and image availability.`,
+  };
+  if (runner === probeRun) runtimeProbeCache.set(key, failed);
+  return failed;
+}
+
+export async function probeSecurityArgs(cli, image, options = {}) {
+  const probed = await probeContainerRuntime(cli, image, options);
+  return probed.securityArgs;
 }
 
 export function workerAccountWait(model = null, taskId = null) {
@@ -80,6 +113,10 @@ function stableSessionHeader(taskId) {
 export function openClawTaskConfig({ taskId, workspacePath, searchPlugin = null, relay, model = workerModel() }) {
   const primary = `${model.provider}/${model.id}`;
   const port = 24000 + (createHash("sha256").update(`browser:${taskId}`).digest().readUInt16BE(0) % 18000);
+  const providerHeaders = {
+    "User-Agent": "ev-openclaw-prototype/0.1",
+    ...(model.provider === "opencode" || model.provider === "opencode-go" ? { "x-opencode-session": stableSessionHeader(taskId) } : {}),
+  };
   return {
     gateway: { port },
     browser: { enabled: true, headless: true, noSandbox: true },
@@ -101,7 +138,7 @@ export function openClawTaskConfig({ taskId, workspacePath, searchPlugin = null,
           baseUrl: relay.baseUrl,
           apiKey: relay.token,
           api: model.api,
-          headers: { "x-opencode-session": stableSessionHeader(taskId), "User-Agent": "ev-openclaw-prototype/0.1" },
+          headers: providerHeaders,
           models: [{ id: model.id, name: model.name ?? model.id, reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 272000, maxTokens: 16000, ...(model.api.startsWith("openai") ? { compat: { supportsPromptCacheKey: true } } : {}) }]
         }
       }
@@ -149,18 +186,23 @@ function accumulateUsage(events, state) {
   }
 }
 
-export function openClawCommand({ executable, args, sandbox, workspacePath, sessionDir, homeDir, runId, taskId, relaySocket = null, files = null, cli = containers(), securityArgs = DEFAULT_SECURITY_ARGS, containerName = `ev-openclaw-${runId.slice(0, 12)}` }) {
+export function openClawCommand({
+  executable, args, sandbox, workspacePath, sessionDir, homeDir, runId, taskId,
+  relaySocket = null, files = null, cli = containers(),
+  initArgs = DEFAULT_INIT_ARGS, securityArgs = DEFAULT_SECURITY_ARGS,
+  containerName = `kenwise-openclaw-${runId.slice(0, 12)}`
+}) {
   if (!sandbox) return { command: executable, args };
   const own = [...new Set([sandbox.mountRoot, homeDir, ...(sandbox.specialistDir ? [sandbox.specialistDir] : [])])].flatMap((path) => ["-v", `${path}:${path}`]);
   const forwarder = join(sessionDir, "relay-forward.mjs");
   const relay = relaySocket ? ["-v", `${relaySocket}:${relaySocket}`] : [];
   const command = relaySocket
-    ? ["sh", "-c", 'node "$1" "$2" "$3" & shift 3; exec "$@"', "ev-agent", forwarder, relaySocket, String(RELAY_PORT_IN_CONTAINER), executable, ...args]
+    ? ["sh", "-c", 'node "$1" "$2" "$3" & shift 3; exec "$@"', "kenwise-agent", forwarder, relaySocket, String(RELAY_PORT_IN_CONTAINER), executable, ...args]
     : [executable, ...args];
   return {
     command: cli,
     args: [
-      "run", "--rm", "--init", "--name", containerName, "--label", `ev.task=${taskId}`,
+      "run", "--rm", ...initArgs, "--name", containerName, "--label", `ev.task=${taskId}`,
       "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, ...(isPodman(cli) ? ["--userns=keep-id"] : []),
       "--cpus", String(sandbox.cpus ?? 2), "--memory", sandbox.memory ?? "4g", "--pids-limit", "1024", "--shm-size", "1g",
       ...securityArgs, "--cap-drop", "ALL",
@@ -237,13 +279,19 @@ export class OpenClawWorkerAdapter {
       const prior = completedResult(earlier.events, this.model);
       if (prior?.status === "completed") return { runId, completion: Promise.resolve(prior) };
     }
-    if (!this.relay) return { runId, completion: Promise.resolve({ status: "failed", code: "MODEL_RELAY_MISSING", message: "EV's model relay is not running, so the agent cannot reach a model" }) };
+    if (!this.relay) return { runId, completion: Promise.resolve({ status: "failed", code: "MODEL_RELAY_MISSING", message: "KenWise's model relay is not running, so the agent cannot reach a model" }) };
     const files = this.sandbox?.files?.() ?? null;
+    let initArgs = DEFAULT_INIT_ARGS;
+    let securityArgs = DEFAULT_SECURITY_ARGS;
     if (this.sandbox) {
       const problem = await containerProblem(containers(), this.sandbox.image);
       if (problem) return { runId, completion: Promise.resolve({ status: "failed", code: "CONTAINER_RUNTIME_MISSING", message: problem }) };
       try { mountArgs(files ?? {}, containers()); }
       catch (error) { return { runId, completion: Promise.resolve({ status: "failed", code: error.code ?? "UNSAFE_PATH", message: error.message }) }; }
+      const probe = await probeContainerRuntime(containers(), this.sandbox.image);
+      if (!probe.ok) return { runId, completion: Promise.resolve({ status: "failed", code: "CONTAINER_LAUNCH_FAILED", message: probe.error }) };
+      initArgs = probe.initArgs;
+      securityArgs = probe.securityArgs;
     }
     ensurePrivateDirectorySync(this.sessionDir);
     const grant = await this.relay.grant({ taskId: this.taskId, model: this.model, socket: Boolean(this.sandbox) });
@@ -253,11 +301,10 @@ export class OpenClawWorkerAdapter {
     if (grant.socket) await writeFile(join(this.sessionDir, "relay-forward.mjs"), FORWARDER, { mode: 0o600 });
     ensurePrivateDirectorySync(this.homeDir);
     if (this.sandbox) await removeTaskContainers(this.taskId);
-    const containerName = `ev-openclaw-${runId.slice(0, 12)}-${randomBytes(3).toString("hex")}`;
-    const securityArgs = this.sandbox ? await probeSecurityArgs(containers(), this.sandbox.image) : DEFAULT_SECURITY_ARGS;
+    const containerName = `kenwise-openclaw-${runId.slice(0, 12)}-${randomBytes(3).toString("hex")}`;
     const { command, args } = openClawCommand({
       containerName, executable: this.executable, sandbox: this.sandbox, workspacePath: this.workspacePath, sessionDir: this.sessionDir, homeDir: this.homeDir, runId, taskId: this.taskId, relaySocket: grant.socket,
-      files, securityArgs,
+      files, initArgs, securityArgs,
       args: ["agent", "--local", "--agent", "ev-worker", "--session-id", this.taskId, "--message", prompt, "--json", "--timeout", String(OPENCLAW_TURN_SECONDS)]
     });
     const child = spawn(command, args, {
@@ -269,12 +316,7 @@ export class OpenClawWorkerAdapter {
     const run = { runId, child, stopped: false, budgetExceeded: null, taskId: this.taskId, sandboxed: Boolean(this.sandbox), containerName };
     let stdout = "";
     let stdoutOverflow = false;
-    child.stdout.on("data", (chunk) => {
-      if (stdout.length + chunk.length <= MAX_STDOUT_BYTES) stdout += chunk;
-      else stdoutOverflow = true;
-    });
     const stderr = new TailBuffer();
-    child.stderr.on("data", (chunk) => stderr.push(chunk));
     const live = { seq: earlier.lastSeq, usage: emptyUsage(), lastText: null, events: [], progressAt: Date.now() };
     const readNew = () => {
       const { events, lastSeq } = transcript(live.seq);
@@ -284,9 +326,11 @@ export class OpenClawWorkerAdapter {
       if (events.length) {
         live.progressAt = Date.now();
         onProgress?.();
-        try { onEvents?.(events); } catch {  }
+        try { onEvents?.(events); } catch {}
       }
     };
+    let flushTimer = null;
+    let transcriptWatcher = null;
     run.completion = new Promise((resolve) => {
       let settled = false;
       const finish = async (value) => {
@@ -294,6 +338,8 @@ export class OpenClawWorkerAdapter {
         settled = true;
         this.relay.revoke(grant.token);
         clearInterval(sessionPoll);
+        clearTimeout(flushTimer);
+        try { transcriptWatcher?.close(); } catch {}
         try { readNew(); } catch {}
         const diagnosticsLog = value.status === "completed" ? null : await writeDiagnosticsLog(this.sessionDir, runId, stderr);
         resolve({ ...value, usage: publicUsage(live.usage), ...(diagnosticsLog ? { diagnosticsLog } : {}) });
@@ -325,6 +371,25 @@ export class OpenClawWorkerAdapter {
         } catch { finish({ status: "failed", code: "OPENCLAW_SESSION_READ", message: "Could not inspect the OpenClaw session" }); }
         finally { readingSession = false; }
       };
+      const scheduleImmediateCheck = () => {
+        if (settled || flushTimer) return;
+        flushTimer = setTimeout(() => { flushTimer = null; void checkSession(); }, 50);
+        flushTimer.unref?.();
+      };
+      // Event-driven stdout/stderr & transcript fs.watch for sub-100ms step streaming.
+      child.stdout.on("data", (chunk) => {
+        if (stdout.length + chunk.length <= MAX_STDOUT_BYTES) stdout += chunk;
+        else stdoutOverflow = true;
+        scheduleImmediateCheck();
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr.push(chunk);
+        scheduleImmediateCheck();
+      });
+      try {
+        transcriptWatcher = watch(this.homeDir, { recursive: true }, () => scheduleImmediateCheck());
+        transcriptWatcher.on("error", () => {});
+      } catch {}
       const sessionPoll = setInterval(() => { void checkSession(); }, Math.min(1_000, Math.max(100, this.stallMs / 4)));
       sessionPoll.unref?.();
       child.on("error", () => finish({ status: "failed", code: "OPENCLAW_PROCESS_START", message: "OpenClaw could not start" }));

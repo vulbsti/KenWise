@@ -35,7 +35,9 @@ function needsLinuxNoSandbox() {
 
 const extra = process.argv.slice(2);
 const args = [desktopDir, ...(needsLinuxNoSandbox() && !extra.includes("--no-sandbox") ? ["--no-sandbox"] : []), ...extra];
-const child = spawn(electronBin, args, { stdio: "inherit", env: process.env });
+const env = { ...process.env };
+delete env.ELECTRON_RUN_AS_NODE;
+const child = spawn(electronBin, args, { stdio: "inherit", env });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => {
     try { child.kill(signal); } catch {}

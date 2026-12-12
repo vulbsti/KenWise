@@ -81,6 +81,36 @@ enum class EngineConnectionMode {
 }
 
 @Serializable
+enum class ToolStatusState {
+    @SerialName("running") RUNNING,
+    @SerialName("done") DONE,
+    @SerialName("error") ERROR
+}
+
+@Serializable
+enum class ScheduleKind {
+    @SerialName("morning_brief") MORNING_BRIEF,
+    @SerialName("reminder") REMINDER,
+    @SerialName("routine") ROUTINE,
+    @SerialName("consolidation") CONSOLIDATION
+}
+
+@Serializable
+enum class ActionCardStatus {
+    @SerialName("pending") PENDING,
+    @SerialName("accepted") ACCEPTED,
+    @SerialName("dismissed") DISMISSED
+}
+
+@Serializable
+enum class AttachmentKind {
+    @SerialName("image") IMAGE,
+    @SerialName("audio") AUDIO,
+    @SerialName("video") VIDEO,
+    @SerialName("file") FILE
+}
+
+@Serializable
 data class NodeStatus(
     val nodeId: String,
     val name: String,
@@ -207,7 +237,84 @@ data class EngineEventEnvelope(
     val run: RunRecord? = null,
     val approval: ApprovalCard? = null,
     val node: NodeStatus? = null,
-    val agent: AgentRecord? = null
+    val agent: AgentRecord? = null,
+    val assistantDelta: AssistantDeltaEvent? = null,
+    val toolStatus: ToolStatusEvent? = null,
+    val actionCard: ActionCard? = null,
+    val schedule: Schedule? = null,
+    val project: Project? = null,
+    val attachment: Attachment? = null
+)
+
+@Serializable
+data class AssistantDeltaEvent(
+    val conversationId: String,
+    val messageId: String,
+    val delta: String,
+    val done: Boolean
+)
+
+@Serializable
+data class ToolStatusEvent(
+    val conversationId: String,
+    val tool: String,
+    val label: String,
+    val state: ToolStatusState
+)
+
+@Serializable
+data class Project(
+    val projectId: String,
+    val slug: String,
+    val title: String,
+    val description: String,
+    val folderPath: String? = null,
+    val memoryPath: String,
+    val specialistId: String? = null,
+    val conversationId: String? = null,
+    val createdAt: String,
+    val updatedAt: String
+)
+
+@Serializable
+data class Schedule(
+    val scheduleId: String,
+    val name: String,
+    val kind: ScheduleKind,
+    val cron: String,
+    val prompt: String,
+    val agentId: String? = null,
+    val projectId: String? = null,
+    val enabled: Boolean,
+    val lastRunAt: String? = null,
+    val nextRunAt: String? = null,
+    val lastOutcome: String? = null
+)
+
+@Serializable
+data class ActionCard(
+    val cardId: String,
+    val conversationId: String,
+    val title: String,
+    val summary: String,
+    val kind: String,
+    val actionLabel: String,
+    val payloadJson: String,
+    val status: ActionCardStatus,
+    val createdAt: String,
+    val resolvedAt: String? = null
+)
+
+@Serializable
+data class Attachment(
+    val attachmentId: String,
+    val conversationId: String,
+    val filename: String,
+    val mimeType: String,
+    val bytes: Int,
+    val mediaPath: String,
+    val kind: AttachmentKind,
+    val createdAt: String
 )
 
 @Serializable

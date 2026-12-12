@@ -11,7 +11,8 @@ import { opencodeConsoleOAuth } from "./opencode-console.mjs";
 import { ensurePrivateDirectorySync, ensurePrivateFileSync } from "./file-permissions.mjs";
 
 const APIS = { "anthropic-messages": anthropicMessagesApi, "openai-completions": openAICompletionsApi, "openai-responses": openAIResponsesApi };
-const NO_SIGN_IN = new Set(["anthropic", "openai-codex", "radius"]);
+// Anthropic's consumer subscription terms forbid OAuth in third-party apps (use API key or `claude` CLI harness).
+const NO_SIGN_IN = new Set(["anthropic"]);
 const LEGACY_KEY = "OPENCODE_API";
 const LIMIT_FALLBACK_MS = 15 * 60_000;
 
@@ -339,6 +340,39 @@ export class Connections {
     if (!this.deviceIdPath) return (this._deviceId ??= randomUUID());
     if (!existsSync(this.deviceIdPath)) writeFileSync(this.deviceIdPath, randomUUID(), { mode: 0o600 });
     return readFileSync(this.deviceIdPath, "utf8").trim();
+  }
+
+  /** Resolves an API key for a connected provider (stored key or env var), or null. */
+  async resolveApiKey(providerId) {
+    const connection = this.serving(providerId);
+    if (!connection || !this.usable(connection)) return null;
+    if (connection.method === "key") {
+      const cred = this.secrets.get(connection.id);
+      return cred?.key || null;
+    }
+    if (connection.method === "env") {
+      const provider = this.models.getProvider(providerId);
+      const resolved = await provider?.auth?.apiKey?.resolve?.({ ctx: this.authContext, signal: AbortSignal.timeout(3_000) }).catch(() => null);
+      return resolved?.auth?.apiKey || null;
+    }
+    return null;
+  }
+
+  /** Picks the first ready model from user-connected providers (prefers subscriptions & own servers). */
+  firstReadyModel({ allowed = () => true, planProviders = new Set() } = {}) {
+    const readyProviders = [...new Set(
+      this.list().filter((connection) => this.usable(connection)).map((connection) => connection.provider)
+    )];
+    const isPlan = (providerId) =>
+      planProviders.has(providerId) || this.isOwn(providerId) || this.serving(providerId)?.method === "oauth";
+    readyProviders.sort((a, b) => Number(isPlan(b)) - Number(isPlan(a)));
+    for (const providerId of readyProviders) {
+      const models = this.models.getModels(providerId).filter((record) => allowed(record));
+      if (!models.length) continue;
+      const pick = [...models].sort((a, b) => (a.cost?.input ?? 0) - (b.cost?.input ?? 0))[0];
+      if (pick) return pick;
+    }
+    return null;
   }
 
   onChange(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }

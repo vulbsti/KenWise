@@ -122,13 +122,27 @@ export function createPersonalSandboxExecutor({
     return caps;
   }
 
-  async function runSandboxExec({ command, args = [], cwd = null, timeoutMs = DEFAULT_EXEC_TIMEOUT_MS }) {
-    if (typeof command !== "string" || !command.trim() || /[\0\r\n]/.test(command)) {
-      throw new Error("command must be a non-empty executable name");
-    }
-    if (!Array.isArray(args) || !args.every((item) => typeof item === "string")) {
+function parseCommandArgv(rawCommand, rawArgs) {
+  if (typeof rawCommand !== "string" || !rawCommand.trim() || /[\0\r\n]/.test(rawCommand)) {
+    throw new Error("command must be a non-empty executable name");
+  }
+  if (Array.isArray(rawArgs) && rawArgs.length > 0) {
+    if (!rawArgs.every((item) => typeof item === "string")) {
       throw new Error("args must be an array of strings");
     }
+    return { command: rawCommand.trim(), args: rawArgs };
+  }
+  const tokens = rawCommand.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+  if (!tokens.length) throw new Error("command must be a non-empty executable name");
+  const unquote = (t) => ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'")) ? t.slice(1, -1) : t);
+  const [command, ...args] = tokens.map(unquote);
+  return { command, args };
+}
+
+  async function runSandboxExec({ command, args = [], cwd = null, timeoutMs = DEFAULT_EXEC_TIMEOUT_MS }) {
+    const parsed = parseCommandArgv(command, args);
+    command = parsed.command;
+    args = parsed.args;
     let workDir = canonicalSandbox;
     if (cwd) {
       const resolved = resolveReadable(cwd);
@@ -256,7 +270,7 @@ export function createPersonalSandboxExecutor({
             agentId: task.agentId ?? null,
             kind: "file_patch",
             title: payload.title || `Update ${basename(canonical)}`,
-            summary: payload.summary || `Proposed change to ${canonical} from paired PC node`,
+            summary: payload.summary || payload.rationale || `Proposed change to ${canonical} from paired PC node`,
             targetPath: canonical,
             previewDiff: diff,
             payload: { content },

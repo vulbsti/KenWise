@@ -347,6 +347,93 @@ export class AgentRegistry {
     });
   }
 
+  history(agentId, { includeDiff = true, limit = 25 } = {}) {
+    const id = normalizeAgentId(agentId);
+    const agent = this.get(id);
+    if (!agent) throw codedError("AGENT_NOT_FOUND", `No agent "${id}"`, { statusCode: 404 });
+    if (agent.archetype !== "openclaw_specialist") return [];
+    const dir = this.dirFor(id);
+    if (!existsSync(join(dir, ".git"))) return [];
+
+    const capped = Math.max(1, Math.min(200, Number(limit) || 25));
+    const logOut = git(dir, ["log", "-n", String(capped), "--format=%H%x1f%aI%x1f%s"]);
+    if (!logOut) return [];
+
+    const evoBySha = new Map();
+    for (const row of this.db.prepare("SELECT evolution_id, status, commit_sha, version_after FROM agent_evolutions WHERE agent_id = ? AND commit_sha IS NOT NULL").all(id)) {
+      evoBySha.set(row.commit_sha, row);
+    }
+
+    return logOut.split("\n").filter(Boolean).map((line) => {
+      const [sha, date, message] = line.split("\x1f");
+      let files = [];
+      try {
+        const names = git(dir, ["show", "--name-only", "--format=", sha]);
+        files = names ? names.split("\n").map((s) => s.trim()).filter(Boolean) : [];
+      } catch {}
+      const evo = evoBySha.get(sha);
+      const entry = {
+        sha,
+        date,
+        message,
+        files,
+        ...(evo ? { evolutionId: evo.evolution_id, status: evo.status, versionAfter: evo.version_after } : {}),
+      };
+      if (includeDiff) {
+        try { entry.diff = git(dir, ["show", "--format=", "--patch", sha]); }
+        catch { entry.diff = null; }
+      }
+      return entry;
+    });
+  }
+
+  revert(agentId, commitSha) {
+    const id = normalizeAgentId(agentId);
+    const agent = this.get(id);
+    if (!agent) throw codedError("AGENT_NOT_FOUND", `No agent "${id}"`, { statusCode: 404 });
+    if (agent.archetype !== "openclaw_specialist") {
+      throw codedError("EVOLUTION_NOT_SUPPORTED", `Git revert applies to openclaw_specialist agents (got ${agent.archetype})`, { statusCode: 400 });
+    }
+    if (agent.status !== "idle") {
+      throw codedError("SPECIALIST_BUSY", `Cannot revert while specialist "${id}" is ${agent.status}`, { statusCode: 409 });
+    }
+    const rawSha = String(commitSha ?? "").trim();
+    if (!/^[0-9a-f]{7,64}$/i.test(rawSha)) {
+      throw codedError("INVALID_COMMIT_SHA", `Invalid commitSha: "${commitSha}"`, { statusCode: 400 });
+    }
+    const dir = this.dirFor(id);
+    let fullSha;
+    try {
+      fullSha = git(dir, ["rev-parse", "--verify", `${rawSha}^{commit}`]);
+    } catch {
+      throw codedError("EVOLUTION_NOT_REVERTIBLE", `Commit ${rawSha} not found in specialist "${id}" history`, { statusCode: 404 });
+    }
+    try {
+      git(dir, ["revert", "--no-edit", fullSha]);
+    } catch (error) {
+      try { git(dir, ["revert", "--abort"]); } catch {}
+      throw codedError("EVOLUTION_NOT_REVERTIBLE", `Could not cleanly revert commit ${fullSha.slice(0, 10)}: ${error.message}`, { statusCode: 409 });
+    }
+    const revertCommitSha = git(dir, ["rev-parse", "HEAD"]);
+    const now = new Date().toISOString();
+    let revertedEvolutionId = null;
+    this.store.tx(() => {
+      const current = this.db.prepare("SELECT version FROM agents WHERE agent_id = ?").get(id);
+      this.db.prepare("UPDATE agents SET version = ?, updated_at = ? WHERE agent_id = ?").run(current.version + 1, now, id);
+      const evo = this.db.prepare("SELECT evolution_id FROM agent_evolutions WHERE agent_id = ? AND commit_sha = ?").get(id, fullSha);
+      if (evo) {
+        revertedEvolutionId = evo.evolution_id;
+        this.db.prepare("UPDATE agent_evolutions SET status = 'reverted' WHERE evolution_id = ?").run(evo.evolution_id);
+      }
+    });
+    return {
+      agent: this.get(id),
+      revertCommitSha,
+      revertedCommitSha: fullSha,
+      ...(revertedEvolutionId ? { revertedEvolutionId } : {}),
+    };
+  }
+
   revertEvolution(agentId, evolutionId) {
     const id = normalizeAgentId(agentId);
     const agent = this.get(id);

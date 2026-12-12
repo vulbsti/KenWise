@@ -1,4 +1,18 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu, Notification, safeStorage, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  safeStorage,
+  screen,
+  shell,
+  Tray,
+} from "electron";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { hostname, platform } from "node:os";
@@ -12,15 +26,24 @@ const desktopDir = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(desktopDir, "../..");
 const engineEntry = join(projectRoot, "apps", "engine", "server.mjs");
 const connectPageUrl = pathToFileURL(join(desktopDir, "connect.html")).toString();
+const quickCapturePageUrl = pathToFileURL(join(desktopDir, "quick-capture.html")).toString();
 
 let engineProcess = null;
 let embeddedNodeClient = null;
 let mainWindow = null;
+let quickCaptureWindow = null;
+let tray = null;
 let engineUrl = null;
 let engineMode = "local";
 let engineConnected = false;
+let pendingBadgeCount = 0;
 let configStore = null;
 let pendingConnectLink = null;
+let isQuitting = false;
+
+// Minimal crisp 16x16 PNG data URL for system tray icon (sky-blue KenWise orb)
+const TRAY_ICON_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAXUlEQVR4nGNgGAU4gP//Gf4T474xYGFcBhBiAC7NYQ1/yI0g+P+fGMtgBnBhE2BggNFIhBgwGokIA/7/Jz4M/v+f+DD4///EAwYGhtFoZWBg+E+MBSQaR7IB5AAA6m8r2Q0W1V8AAAAASUVORK5CYII=";
 
 function readEnvSetting(key, fallback) {
   if (process.env[key]) return process.env[key];
@@ -71,6 +94,16 @@ function sanitizedEngineOrigin() {
   }
 }
 
+function currentEngineToken() {
+  if (!engineUrl) return null;
+  try {
+    const parsed = new URL(engineUrl);
+    return parsed.searchParams.get("token");
+  } catch {
+    return null;
+  }
+}
+
 function withTokenUrl(baseUrl, token) {
   const parsed = new URL(baseUrl);
   if (token) parsed.searchParams.set("token", token);
@@ -103,7 +136,7 @@ function startLocalEngine() {
     const onChunk = (chunk) => {
       const text = chunk.toString("utf8");
       output += text;
-      const match = output.match(/^EV:\s+(https?:\/\/\S+)/m);
+      const match = output.match(/^(?:KenWise|EV):\s+(https?:\/\/\S+)/m);
       if (match && !settled) {
         settled = true;
         clearTimeout(timer);
@@ -193,13 +226,32 @@ function isEngineOrigin(targetUrl) {
 }
 
 function isConnectPage(targetUrl) {
-  if (!targetUrl) return false;
-  return targetUrl.startsWith(connectPageUrl);
+  return Boolean(targetUrl && targetUrl.startsWith(connectPageUrl));
+}
+
+function isQuickCapturePage(targetUrl) {
+  return Boolean(targetUrl && targetUrl.startsWith(quickCapturePageUrl));
 }
 
 function isAuthorizedSender(event) {
   const url = event.senderFrame?.url;
-  return isEngineOrigin(url) || isConnectPage(url);
+  return isEngineOrigin(url) || isConnectPage(url) || isQuickCapturePage(url);
+}
+
+function focusMainWindow(surface = null, id = null) {
+  if (!mainWindow) {
+    if (engineUrl && engineConnected) mainWindow = createWindow(engineUrl);
+    else openConnectScreen();
+  }
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (surface === "approval") {
+    mainWindow.webContents.send("kenwise:focus-approval", id ?? "");
+  } else if (surface) {
+    mainWindow.webContents.send("kenwise:focus-surface", { surface, id });
+  }
 }
 
 function openConnectScreen({ reason = null, detail = null, mode = null, url = null, code = null } = {}) {
@@ -211,6 +263,136 @@ function openConnectScreen({ reason = null, detail = null, mode = null, url = nu
   if (url) target.searchParams.set("url", url);
   if (code) target.searchParams.set("code", code);
   void mainWindow.loadURL(target.toString());
+}
+
+function openQuickCaptureWindow() {
+  if (quickCaptureWindow && !quickCaptureWindow.isDestroyed()) {
+    if (quickCaptureWindow.isVisible()) {
+      quickCaptureWindow.focus();
+      return;
+    }
+    const cursor = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(cursor);
+    const { x, y, width } = display.workArea;
+    quickCaptureWindow.setPosition(Math.round(x + (width - 560) / 2), Math.round(y + 110));
+    quickCaptureWindow.show();
+    quickCaptureWindow.focus();
+    return;
+  }
+
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const { x, y, width } = display.workArea;
+
+  quickCaptureWindow = new BrowserWindow({
+    width: 560,
+    height: 118,
+    x: Math.round(x + (width - 560) / 2),
+    y: Math.round(y + 110),
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    title: "KenWise Quick Capture",
+    webPreferences: {
+      preload: join(desktopDir, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  quickCaptureWindow.on("blur", () => {
+    if (quickCaptureWindow && !quickCaptureWindow.isDestroyed()) {
+      quickCaptureWindow.hide();
+    }
+  });
+  quickCaptureWindow.on("closed", () => {
+    quickCaptureWindow = null;
+  });
+
+  quickCaptureWindow.once("ready-to-show", () => {
+    quickCaptureWindow?.show();
+    quickCaptureWindow?.focus();
+  });
+  void quickCaptureWindow.loadURL(quickCapturePageUrl);
+}
+
+function updateTray() {
+  if (!tray) return;
+  const origin = sanitizedEngineOrigin() ?? "Not connected";
+  const modeLabel = engineMode === "remote" ? "Remote Engine" : "Local Engine";
+  const badgeText = pendingBadgeCount > 0 ? ` (${pendingBadgeCount} pending)` : "";
+  try {
+    tray.setToolTip(`KenWise — ${modeLabel}${badgeText}`);
+    if (process.platform === "darwin") {
+      tray.setTitle(pendingBadgeCount > 0 ? `${pendingBadgeCount}` : "");
+    }
+    const menu = Menu.buildFromTemplate([
+      { label: `KenWise · ${modeLabel}`, enabled: false },
+      { label: `${engineConnected ? "Connected" : "Offline"}: ${origin}`, enabled: false },
+      ...(pendingBadgeCount > 0
+        ? [
+            {
+              label: `Pending Approvals & Cards (${pendingBadgeCount})`,
+              click: () => focusMainWindow("approvals"),
+            },
+          ]
+        : []),
+      { type: "separator" },
+      {
+        label: "Quick Capture (Ctrl/Cmd+Shift+K)",
+        click: () => openQuickCaptureWindow(),
+      },
+      {
+        label: "Open KenWise",
+        click: () => focusMainWindow(),
+      },
+      {
+        label: "Switch / Connect Engine…",
+        click: () => {
+          focusMainWindow();
+          openConnectScreen();
+        },
+      },
+      { type: "separator" },
+      {
+        label: "Quit KenWise",
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(menu);
+  } catch {
+    // Headless / tray-less environments may reject tray updates.
+  }
+}
+
+function setupTray() {
+  if (tray) return;
+  try {
+    const icon = nativeImage.createFromDataURL(TRAY_ICON_DATA_URL);
+    tray = new Tray(icon);
+    tray.on("click", () => focusMainWindow());
+    updateTray();
+  } catch (err) {
+    console.warn(`[desktop] System tray unavailable: ${err?.message ?? err}`);
+  }
+}
+
+function registerGlobalShortcuts() {
+  try {
+    globalShortcut.register("CommandOrControl+Shift+K", () => {
+      openQuickCaptureWindow();
+    });
+  } catch (err) {
+    console.warn(`[desktop] Global shortcut registration skipped: ${err?.message ?? err}`);
+  }
 }
 
 async function testEngineHealth(rawUrl) {
@@ -240,6 +422,7 @@ async function connectToLocalEngine() {
   engineConnected = true;
   configStore?.setMode("local");
   buildAppMenu();
+  updateTray();
   if (!mainWindow) mainWindow = createWindow(target);
   else void mainWindow.loadURL(target);
   return { mode: engineMode, url: sanitizedEngineOrigin() };
@@ -255,6 +438,7 @@ async function connectToSavedRemoteEngine() {
     engineUrl = envRemote;
     engineConnected = true;
     buildAppMenu();
+    updateTray();
     if (!mainWindow) mainWindow = createWindow(envRemote);
     else void mainWindow.loadURL(envRemote);
     return { mode: engineMode, url: sanitizedEngineOrigin() };
@@ -289,6 +473,7 @@ async function connectToSavedRemoteEngine() {
   }
 
   buildAppMenu();
+  updateTray();
   if (!mainWindow) mainWindow = createWindow(engineUrl);
   else void mainWindow.loadURL(engineUrl);
   return { mode: engineMode, url: sanitizedEngineOrigin() };
@@ -341,11 +526,16 @@ function buildAppMenu() {
   const template = [
     ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
     {
-      label: "Engine",
+      label: "KenWise",
       submenu: [
         { label: `${modeLabel}: ${origin}`, enabled: false },
         ...(embeddedNodeClient ? [{ label: `Local PC Node: ${embeddedNodeClient.nodeId} (online)`, enabled: false }] : []),
         { type: "separator" },
+        {
+          label: "Quick Capture",
+          accelerator: "CommandOrControl+Shift+K",
+          click: () => openQuickCaptureWindow(),
+        },
         {
           label: "Switch / Connect Engine…",
           click: () => openConnectScreen(),
@@ -438,6 +628,7 @@ function registerIpc() {
       await stopEmbeddedNode("disabled");
     }
     buildAppMenu();
+    updateTray();
     return { nodeActive: Boolean(embeddedNodeClient), nodeId: embeddedNodeClient?.nodeId ?? null };
   });
 
@@ -456,6 +647,55 @@ function registerIpc() {
     return status;
   });
 
+  ipcMain.handle("kenwise:set-badge-count", (event, count) => {
+    if (!isAuthorizedSender(event)) return;
+    pendingBadgeCount = Math.max(0, Math.floor(Number(count) || 0));
+    try { app.setBadgeCount?.(pendingBadgeCount); } catch {}
+    updateTray();
+  });
+
+  ipcMain.handle("kenwise:open-quick-capture", (event) => {
+    if (!isAuthorizedSender(event)) return;
+    openQuickCaptureWindow();
+  });
+
+  ipcMain.handle("kenwise:close-quick-capture", (event) => {
+    if (!isAuthorizedSender(event)) return;
+    if (quickCaptureWindow && !quickCaptureWindow.isDestroyed()) {
+      quickCaptureWindow.hide();
+    }
+  });
+
+  ipcMain.handle("kenwise:submit-quick-capture", async (event, payload) => {
+    if (!isAuthorizedSender(event)) return { ok: false, error: "Unauthorized sender" };
+    const text = String(payload?.text ?? "").trim();
+    const conversationId = String(payload?.conversationId ?? "default").trim() || "default";
+    if (!text) return { ok: false, error: "Empty message" };
+
+    // Forward to renderer if mounted on engine origin; otherwise POST directly to Engine
+    if (mainWindow && !mainWindow.isDestroyed() && isEngineOrigin(mainWindow.webContents.getURL())) {
+      mainWindow.webContents.send("kenwise:quick-capture-submit", { text, conversationId });
+      return { ok: true, via: "renderer" };
+    }
+    const origin = sanitizedEngineOrigin();
+    const token = currentEngineToken();
+    if (!origin) return { ok: false, error: "Engine not connected" };
+    const res = await fetch(`${origin}/api/assistant/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ conversationId, clientMessageId: randomUUID(), text }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      return { ok: false, error: body.error ?? `HTTP ${res.status}` };
+    }
+    return { ok: true, via: "direct" };
+  });
+
   ipcMain.handle("kenwise:notify-approval", (event, payload) => {
     if (!isEngineOrigin(event.senderFrame?.url)) return { shown: false };
     if (!Notification.isSupported()) return { shown: false };
@@ -463,13 +703,27 @@ function registerIpc() {
     const title = String(payload?.title ?? "Approval needed").trim().slice(0, 120) || "Approval needed";
     const body = String(payload?.summary ?? "Review this Tier 1 action in KenWise.").trim().slice(0, 300);
     const notification = new Notification({ title: `KenWise: ${title}`, body });
+    notification.on("click", () => focusMainWindow("approval", approvalId));
+    notification.show();
+    return { shown: true };
+  });
+
+  ipcMain.handle("kenwise:notify-event", (event, payload) => {
+    if (!isEngineOrigin(event.senderFrame?.url)) return { shown: false };
+    if (!Notification.isSupported()) return { shown: false };
+    // Only notify for proactive briefs / completed tasks when window is unfocused or hidden
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && mainWindow.isVisible()) {
+      return { shown: false, reason: "focused" };
+    }
+    const kind = String(payload?.kind ?? "info");
+    const id = String(payload?.id ?? "").slice(0, 128);
+    const title = String(payload?.title ?? "KenWise update").trim().slice(0, 120) || "KenWise update";
+    const body = String(payload?.body ?? "").trim().slice(0, 300);
+    const notification = new Notification({ title: `KenWise: ${title}`, body });
     notification.on("click", () => {
-      if (mainWindow) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
-        mainWindow.webContents.send("kenwise:focus-approval", approvalId);
-      }
+      if (kind === "proactive_card") focusMainWindow("approvals", id);
+      else if (kind === "task_completed") focusMainWindow("workforce", id);
+      else focusMainWindow();
     });
     notification.show();
     return { shown: true };
@@ -478,12 +732,12 @@ function registerIpc() {
 
 function createWindow(url) {
   const win = new BrowserWindow({
-    width: 1280,
-    height: 840,
-    minWidth: 760,
-    minHeight: 540,
+    width: 1320,
+    height: 860,
+    minWidth: 820,
+    minHeight: 560,
     title: "KenWise",
-    backgroundColor: "#0e1014",
+    backgroundColor: "#0b0d12",
     autoHideMenuBar: process.platform !== "darwin",
     webPreferences: {
       preload: join(desktopDir, "preload.cjs"),
@@ -508,6 +762,7 @@ function createWindow(url) {
   win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3 || isConnectPage(validatedURL)) return;
     engineConnected = false;
+    updateTray();
     openConnectScreen({
       reason: "offline",
       mode: engineMode,
@@ -549,10 +804,7 @@ if (!gotLock) {
     for (const arg of argv) {
       if (handleIncomingDeepLink(arg)) return;
     }
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    focusMainWindow();
   });
 
   app.on("open-url", (event, url) => {
@@ -565,6 +817,8 @@ if (!gotLock) {
     configStore = createDesktopConfigStore({ safeStorage });
     registerIpc();
     buildAppMenu();
+    setupTray();
+    registerGlobalShortcuts();
 
     if (pendingConnectLink) {
       openConnectScreen({ mode: "remote", url: pendingConnectLink.url, code: pendingConnectLink.code });
@@ -581,6 +835,7 @@ if (!gotLock) {
     } catch (error) {
       console.error(error?.message ?? error);
       engineConnected = false;
+      updateTray();
       openConnectScreen({
         reason: "offline",
         mode: envRemoteEngineUrl() || configStore.load().mode === "remote" ? "remote" : "local",
@@ -590,21 +845,24 @@ if (!gotLock) {
   });
 
   app.on("activate", () => {
-    if (!mainWindow) {
-      if (engineUrl && engineConnected) mainWindow = createWindow(engineUrl);
-      else openConnectScreen();
-    }
+    focusMainWindow();
+  });
+
+  app.on("will-quit", () => {
+    try { globalShortcut.unregisterAll(); } catch {}
   });
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
   });
 
-  let quitting = false;
   app.on("before-quit", (event) => {
     stopSpawnedLocalEngine();
-    if (embeddedNodeClient && !quitting) {
-      quitting = true;
+    if (quickCaptureWindow && !quickCaptureWindow.isDestroyed()) {
+      quickCaptureWindow.destroy();
+    }
+    if (embeddedNodeClient && !isQuitting) {
+      isQuitting = true;
       event.preventDefault();
       void stopEmbeddedNode("app-quit").finally(() => app.quit());
     }

@@ -214,12 +214,21 @@ export class DeepArchive {
     let v768 = emb768 ? l2Normalize(emb768) : null;
     let v256 = emb256 ? l2Normalize(emb256) : (v768 ? truncateAndNormalize(v768, FAST_DIM) : null);
 
-    if (!v768 && this.embeddings?.isConfigured?.()) {
-      const computed = MEDIA_KINDS.has(kind) && mediaPath
-        ? await this.embeddings.embedMedia({ mediaPath, mimeType })
-        : await this.embeddings.embedDocument({ title: cleanTitle, text: body || cleanPreview });
-      v768 = computed.emb768;
-      v256 = computed.emb256;
+    if (!v768 && this.embeddings) {
+      const canEmbed = this.embeddings.isAvailable
+        ? await this.embeddings.isAvailable().catch(() => false)
+        : Boolean(this.embeddings.isConfigured?.());
+      if (canEmbed) {
+        try {
+          const computed = MEDIA_KINDS.has(kind) && mediaPath
+            ? await this.embeddings.embedMedia({ mediaPath, mimeType })
+            : await this.embeddings.embedDocument({ title: cleanTitle, text: body || cleanPreview });
+          v768 = computed.emb768;
+          v256 = computed.emb256;
+        } catch {
+          // Graceful FTS-only fallback when an embedding backend is unreachable or does not support media.
+        }
+      }
     }
 
     if (v768 && v768.length !== FULL_DIM) {
@@ -550,10 +559,19 @@ export class DeepArchive {
     const vectorTasks = normalizedProbes.map(async (probe) => {
       let emb768 = probe.emb768 ? l2Normalize(probe.emb768) : null;
       let emb256 = probe.emb256 ? l2Normalize(probe.emb256) : (emb768 ? truncateAndNormalize(emb768, FAST_DIM) : null);
-      if (!emb768 && probe.query && this.embeddings?.isConfigured?.()) {
-        const res = await this.embeddings.embedQuery(probe.query, { task: probe.task || "search" });
-        emb768 = res.emb768;
-        emb256 = res.emb256;
+      if (!emb768 && probe.query && this.embeddings) {
+        const canEmbed = this.embeddings.isAvailable
+          ? await this.embeddings.isAvailable().catch(() => false)
+          : Boolean(this.embeddings.isConfigured?.());
+        if (canEmbed) {
+          try {
+            const res = await this.embeddings.embedQuery(probe.query, { task: probe.task || "search" });
+            emb768 = res.emb768;
+            emb256 = res.emb256;
+          } catch {
+            // Graceful FTS-only fallback when embedding call fails.
+          }
+        }
       }
       if (!emb768 || !emb256) return [];
       return this._vectorSearchOne({ emb256, emb768, scope, kind, from, to, excludeIds, candidateLimit, perProbeLimit, minVectorScore });
@@ -674,10 +692,16 @@ export class DeepArchive {
       for (const row of eRes.rows) deletedEventIds.push(row.id);
     }
 
-    return {
+    const result = {
       deletedArchiveIds: [...new Set(deletedArchiveIds)],
       deletedEventIds: [...new Set(deletedEventIds)],
       mediaPaths: [...new Set(mediaPaths)],
     };
+    if (result.deletedArchiveIds.length || result.deletedEventIds.length) {
+      try {
+        await this.backend.exec("VACUUM FULL archive_items; VACUUM FULL events; CHECKPOINT;");
+      } catch {}
+    }
+    return result;
   }
 }
