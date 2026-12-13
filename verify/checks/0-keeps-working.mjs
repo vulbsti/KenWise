@@ -83,33 +83,38 @@ export default {
     },
     {
       id: "K-07",
-      expect: "Something the person states about themselves is known to EV on their next message.",
+      expect: "Something the person states about themselves is known to KenWise on their next message.",
       async run({ start, assert }) {
+        let readOnSecondTurn = "";
         const ev = await start({ script: {
-          ev: (turn) => turn.reply("Noted."),
-          learner: (turn) => [turn.stated("vegetarian", "fact", "Is vegetarian.")]
+          ev: on(
+            [/vegetarian/, async (turn) => { await turn.remember("Is vegetarian.", { quote: "I'm vegetarian" }); return turn.reply("Noted."); }],
+            [/dinner/, async (turn) => { readOnSecondTurn = (await turn.readMemory("user.md")).text; return turn.reply("Here are vegetarian ideas."); }]
+          )
         } });
         await ev.say("by the way, I'm vegetarian");
         await ev.say("any dinner ideas?");
-        assert.match(ev.standIn.calls("ev").at(-1).text, /Is vegetarian/, "EV1 was not shown what the person said one message earlier");
+        assert.match(readOnSecondTurn, /Is vegetarian/, "KenWise could not read what the person stated one message earlier from Active Memory");
       }
     },
     {
       id: "K-08",
-      expect: "After \"forget that\", the memory is gone from what EV knows and from the memory page.",
+      expect: "After \"forget that\", the memory is gone from what KenWise knows and from the memory page.",
       async run({ start, assert }) {
         const ev = await start({ script: {
-          ev: (turn) => turn.reply("Done."),
-          learner: remembersAndForgets("MARLOWE-17", "Gym locker is MARLOWE-17.")
+          ev: on(
+            [/MARLOWE-17/, async (turn) => { await turn.remember("Gym locker is MARLOWE-17.", { quote: "my gym locker is MARLOWE-17" }); return turn.reply("Saved."); }],
+            [/forget/, async (turn) => { await turn.forget({ query: "MARLOWE-17" }); return turn.reply("Forgotten."); }],
+            [/.*/, async (turn) => { const mem = await turn.readMemory("user.md"); return turn.reply(mem.text.includes("MARLOWE-17") ? "Still there." : "Nothing about that."); }]
+          )
         } });
         await ev.say("my gym locker is MARLOWE-17");
-        await ev.learned();
-        assert.ok(JSON.stringify(await ev.memory()).includes("MARLOWE-17"), "The stated fact never reached memory, so there is nothing to forget");
+        assert.ok(JSON.stringify(await ev.memory()).includes("MARLOWE-17"), "The stated fact never reached Active Memory, so there is nothing to forget");
         await ev.say("forget my gym locker");
-        await ev.learned();
-        assert.ok(!JSON.stringify(await ev.memory()).includes("MARLOWE-17"), "The memory page still shows what the person asked EV to forget");
-        await ev.say("what do you know about my gym?");
-        assert.ok(!memoryShown(ev.standIn.calls("ev").at(-1).text).includes("MARLOWE-17"), "EV1's memory of the person still contains the forgotten detail");
+        assert.ok(!JSON.stringify(await ev.memory()).includes("MARLOWE-17"), "The memory page still shows what the person asked KenWise to forget");
+        const answer = await ev.say("what do you know about my gym?");
+        assert.equal(answer.reply, "Nothing about that.", "Active Memory still contains the forgotten detail");
+        assert.ok(!memoryShown(ev.standIn.calls("ev").at(-1).text).includes("MARLOWE-17"), "KenWise's prompt still contains the forgotten detail");
       }
     },
     {

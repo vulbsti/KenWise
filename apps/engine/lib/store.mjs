@@ -534,6 +534,90 @@ CREATE TABLE IF NOT EXISTS paired_clients (
   revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS paired_clients_active ON paired_clients (revoked_at);
+
+-- Proactive schedules & execution history.
+CREATE TABLE IF NOT EXISTS schedules (
+  schedule_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('morning_brief', 'reminder', 'routine', 'consolidation')),
+  cron TEXT NOT NULL,
+  prompt TEXT NOT NULL DEFAULT '',
+  agent_id TEXT,
+  project_id TEXT,
+  conversation_id TEXT NOT NULL DEFAULT 'default',
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  one_shot INTEGER NOT NULL DEFAULT 0 CHECK (one_shot IN (0, 1)),
+  run_at TEXT,
+  last_run_at TEXT,
+  next_run_at TEXT,
+  last_outcome TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS schedules_next_run ON schedules (enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS schedule_runs (
+  run_id TEXT PRIMARY KEY,
+  schedule_id TEXT NOT NULL REFERENCES schedules(schedule_id) ON DELETE CASCADE,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'ignored')),
+  triage TEXT CHECK (triage IN ('ignore', 'note', 'prep', 'nudge') OR triage IS NULL),
+  summary TEXT,
+  error TEXT,
+  action_card_id TEXT,
+  work_id TEXT
+);
+CREATE INDEX IF NOT EXISTS schedule_runs_schedule ON schedule_runs (schedule_id, started_at DESC);
+
+-- Explicit user projects binding folder, Active Memory file, specialist, and conversation.
+CREATE TABLE IF NOT EXISTS projects (
+  project_id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  folder_path TEXT,
+  memory_path TEXT NOT NULL,
+  specialist_id TEXT,
+  conversation_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS projects_updated ON projects (updated_at DESC);
+
+-- Multimodal attachments stored privately on disk and indexed into DeepArchive.
+CREATE TABLE IF NOT EXISTS attachments (
+  attachment_id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL DEFAULT 'default',
+  message_id TEXT,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  media_path TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('image', 'audio', 'video', 'file')),
+  archive_item_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attachments_conv ON attachments (conversation_id, created_at DESC);
+
+-- Proactive action cards pushed to desktop/mobile for 1-click accept/dismiss.
+CREATE TABLE IF NOT EXISTS action_cards (
+  card_id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL DEFAULT 'default',
+  schedule_id TEXT,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'nudge',
+  action_label TEXT NOT NULL DEFAULT 'Accept',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'dismissed')),
+  decision_note TEXT,
+  execution_result_json TEXT,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS action_cards_status ON action_cards (status, created_at DESC);
 `;
 
 export const ERASED_TEXT = "[forgotten]";
@@ -879,9 +963,25 @@ export function openStore({ path = ":memory:" } = {}) {
       .map((row) => ({ ref: row.ref, conversationId: row.conversation_id, at: row.at, excerpt: row.excerpt }));
   }
 
+  function listConversations(limit = 50) {
+    return db.prepare(`
+      SELECT conversation_id, MAX(at) AS last_at, COUNT(*) AS message_count,
+             (SELECT content FROM messages m2 WHERE m2.conversation_id = m.conversation_id ORDER BY seq DESC LIMIT 1) AS last_message
+      FROM messages m
+      GROUP BY conversation_id
+      ORDER BY last_at DESC
+      LIMIT ?
+    `).all(Math.max(1, Math.min(200, Number(limit) || 50))).map((row) => ({
+      conversationId: row.conversation_id,
+      lastAt: row.last_at,
+      messageCount: row.message_count,
+      lastMessage: String(row.last_message ?? "").slice(0, 140),
+    }));
+  }
+
   return {
     db, path, tx, now, counter, bump, event, events, getEvent, onChange, setting, saveSetting, lastSeq, eventsAfter,
-    receive, toAgent, nextItem, waitingConversations, handled, recordUpdate, getTurn, listMessages, messagesBefore, messagesByIds, messageWithReplies, listTurns,
+    receive, toAgent, nextItem, waitingConversations, handled, recordUpdate, getTurn, listMessages, listConversations, messagesBefore, messagesByIds, messageWithReplies, listTurns,
     eraseMessage, eraseEvent, eraseOutsideMessage, erased, dropFromPortrait, search,
     close: () => db.close()
   };

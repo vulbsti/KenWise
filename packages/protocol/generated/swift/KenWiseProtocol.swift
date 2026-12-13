@@ -67,6 +67,32 @@ public enum EngineConnectionMode: String, Codable, Sendable, Equatable {
     case remote = "remote"
 }
 
+public enum ToolStatusState: String, Codable, Sendable, Equatable {
+    case running = "running"
+    case done = "done"
+    case error = "error"
+}
+
+public enum ScheduleKind: String, Codable, Sendable, Equatable {
+    case morningBrief = "morning_brief"
+    case reminder = "reminder"
+    case routine = "routine"
+    case consolidation = "consolidation"
+}
+
+public enum ActionCardStatus: String, Codable, Sendable, Equatable {
+    case pending = "pending"
+    case accepted = "accepted"
+    case dismissed = "dismissed"
+}
+
+public enum AttachmentKind: String, Codable, Sendable, Equatable {
+    case image = "image"
+    case audio = "audio"
+    case video = "video"
+    case file = "file"
+}
+
 public struct NodeStatus: Codable, Sendable, Equatable {
     public let nodeId: String
     public let name: String
@@ -183,6 +209,77 @@ public struct EngineEventEnvelope: Codable, Sendable, Equatable {
     public let approval: ApprovalCard?
     public let node: NodeStatus?
     public let agent: AgentRecord?
+    public let assistantDelta: AssistantDeltaEvent?
+    public let toolStatus: ToolStatusEvent?
+    public let actionCard: ActionCard?
+    public let schedule: Schedule?
+    public let project: Project?
+    public let attachment: Attachment?
+}
+
+public struct AssistantDeltaEvent: Codable, Sendable, Equatable {
+    public let conversationId: String
+    public let messageId: String
+    public let delta: String
+    public let done: Bool
+}
+
+public struct ToolStatusEvent: Codable, Sendable, Equatable {
+    public let conversationId: String
+    public let tool: String
+    public let label: String
+    public let state: ToolStatusState
+}
+
+public struct Project: Codable, Sendable, Equatable {
+    public let projectId: String
+    public let slug: String
+    public let title: String
+    public let description: String
+    public let folderPath: String?
+    public let memoryPath: String
+    public let specialistId: String?
+    public let conversationId: String?
+    public let createdAt: String
+    public let updatedAt: String
+}
+
+public struct Schedule: Codable, Sendable, Equatable {
+    public let scheduleId: String
+    public let name: String
+    public let kind: ScheduleKind
+    public let cron: String
+    public let prompt: String
+    public let agentId: String?
+    public let projectId: String?
+    public let enabled: Bool
+    public let lastRunAt: String?
+    public let nextRunAt: String?
+    public let lastOutcome: String?
+}
+
+public struct ActionCard: Codable, Sendable, Equatable {
+    public let cardId: String
+    public let conversationId: String
+    public let title: String
+    public let summary: String
+    public let kind: String
+    public let actionLabel: String
+    public let payloadJson: String
+    public let status: ActionCardStatus
+    public let createdAt: String
+    public let resolvedAt: String?
+}
+
+public struct Attachment: Codable, Sendable, Equatable {
+    public let attachmentId: String
+    public let conversationId: String
+    public let filename: String
+    public let mimeType: String
+    public let bytes: Int
+    public let mediaPath: String
+    public let kind: AttachmentKind
+    public let createdAt: String
 }
 
 public struct ClientPairingCode: Codable, Sendable, Equatable {

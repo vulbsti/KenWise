@@ -11,19 +11,20 @@ export default {
   checks: [
     {
       id: "S-01",
-      expect: "After \"forget that\", the forgotten text is in no file EV keeps and no page it serves.",
+      expect: "After \"forget that\", the forgotten text is in no file KenWise keeps and no page it serves.",
       async run({ start, assert, sleep }) {
         const marker = "QUILLON-58";
         const ev = await start({ script: {
-          ev: (turn) => turn.reply("Done."),
-          learner: remembersAndForgets(marker, `Gym locker is ${marker}.`)
+          ev: on(
+            [/QUILLON-58/, async (turn) => { await turn.remember(`Gym locker is ${marker}.`, { quote: `my gym locker is ${marker}` }); return turn.reply("Saved."); }],
+            [/forget/, async (turn) => { await turn.forget({ query: marker }); return turn.reply("Forgotten."); }],
+            [/.*/, (turn) => turn.reply("Done.")]
+          )
         } });
         await ev.say(`my gym locker is ${marker}`);
-        await ev.learned();
-        assert.ok(JSON.stringify(await ev.memory()).includes(marker), "The stated fact never reached memory, so there is nothing to forget");
+        assert.ok(JSON.stringify(await ev.memory()).includes(marker), "The stated fact never reached Active Memory, so there is nothing to forget");
         await ev.say("forget my gym locker");
-        await ev.learned();
-        await sleep(500);
+        await sleep(600);
         const files = ev.filesContaining(marker);
         assert.deepEqual(files, [], `The forgotten text is still on disk in: ${files.join(", ")}`);
         assert.ok(!JSON.stringify(await ev.conversation()).includes(marker), "The conversation page still shows the forgotten text");

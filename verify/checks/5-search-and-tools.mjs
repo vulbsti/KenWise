@@ -111,22 +111,21 @@ export default {
     },
     {
       id: "T-07",
-      expect: "What the person asked EV to forget cannot be found by searching either.",
+      expect: "What the person asked KenWise to forget cannot be found by searching either.",
       async run({ start, assert }) {
         const marker = "MARLOWE-17";
         const ev = await start({ script: {
           ev: on(
+            [/MARLOWE-17/, async (turn) => { await turn.remember(`Gym locker is ${marker}.`, { quote: `my gym locker is ${marker}` }); return turn.reply("Saved."); }],
+            [/forget/, async (turn) => { await turn.forget({ query: marker }); return turn.reply("Forgotten."); }],
             [/what do you have/, async (turn) => turn.reply((await lookUp(turn, "gym locker", marker)) ? `I still have ${marker}.` : "Nothing about that.")],
             [/.*/, (turn) => turn.reply("Done.")]
-          ),
-          learner: remembersAndForgets(marker, `Gym locker is ${marker}.`)
+          )
         } });
         await ev.say(`my gym locker is ${marker}`);
-        await ev.learned();
         await ev.say("forget my gym locker");
-        await ev.learned();
         const answer = await ev.say("what do you have about my gym locker?");
-        assert.equal(answer.reply, "Nothing about that.", "A search still returned what the person asked EV to forget");
+        assert.equal(answer.reply, "Nothing about that.", "A search still returned what the person asked KenWise to forget");
       }
     },
     {

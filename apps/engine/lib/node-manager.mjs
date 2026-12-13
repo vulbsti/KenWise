@@ -251,17 +251,19 @@ export class NodeManager {
     runId = null,
     title,
     payload = {},
+    offlineStatus = "queued",
   }) {
     this.sweepOffline();
     const cleanTitle = String(title ?? "").trim();
     if (!cleanTitle || cleanTitle.length > 240) {
       throw codedError("INVALID_TASK", "title must be 1-240 characters", { statusCode: 400 });
     }
+    const cleanOffline = offlineStatus === "paused_offline" ? "paused_offline" : "queued";
     const now = this.nowIso();
     return this.store.tx(() => {
       const node = this.store.db.prepare("SELECT * FROM nodes WHERE node_id = ?").get(nodeId);
       if (!node) throw codedError("NODE_NOT_FOUND", `Node ${nodeId} not found`, { statusCode: 404 });
-      const status = node.online === 1 ? "running" : "queued";
+      const status = node.online === 1 ? "running" : cleanOffline;
       this.store.db.prepare(`
         INSERT INTO node_tasks (
           task_id, node_id, agent_id, run_id, title, status, payload_json, exec_count, created_at, updated_at
@@ -269,6 +271,139 @@ export class NodeManager {
       `).run(taskId, nodeId, String(agentId || "default"), runId, cleanTitle, status, JSON.stringify(payload ?? {}), now, now);
       this.store.event({ type: "node", data: { nodeId, taskId, status } });
       return mapTask(this.store.db.prepare("SELECT * FROM node_tasks WHERE task_id = ?").get(taskId));
+    });
+  }
+
+  /**
+   * Selects the target node (explicit nodeId, or auto-selected online personal_sandbox / online node / most-recent paired node),
+   * dispatches the task, and waits reactively for completion. If the node is offline (or drops offline), queues with
+   * `paused_offline` status and returns immediately without blocking.
+   */
+  async dispatchAndWait({
+    nodeId = null,
+    action,
+    payload = {},
+    title = null,
+    agentId = "coordinator",
+    runId = null,
+    timeoutMs = 30_000,
+  } = {}) {
+    this.sweepOffline();
+    const cleanAction = String(action ?? payload?.kind ?? payload?.action ?? "").trim();
+    if (!cleanAction) {
+      throw codedError("INVALID_TASK", "action is required for dispatchAndWait", { statusCode: 400 });
+    }
+
+    let target = null;
+    if (nodeId) {
+      target = this.getNode(nodeId);
+      if (!target) throw codedError("NODE_NOT_FOUND", `Node ${nodeId} not found`, { statusCode: 404 });
+    } else {
+      const all = this.listNodes();
+      if (!all.length) {
+        throw codedError("NO_PAIRED_NODE", "No paired execution node found. Pair a local PC node in Settings → Nodes first.", { statusCode: 404 });
+      }
+      const byRecent = (list) => [...list].sort((a, b) => String(b.lastSeenAt).localeCompare(String(a.lastSeenAt)));
+      const online = byRecent(all.filter((n) => n.online));
+      target = online.find((n) => n.mode === "personal_sandbox")
+        ?? online[0]
+        ?? byRecent(all.filter((n) => n.mode === "personal_sandbox"))[0]
+        ?? byRecent(all)[0];
+    }
+
+    const mergedPayload = {
+      ...(payload && typeof payload === "object" ? payload : {}),
+      kind: cleanAction,
+      action: cleanAction,
+    };
+    const taskTitle = String(
+      title || `${cleanAction}${mergedPayload.path ? ` ${mergedPayload.path}` : mergedPayload.command ? ` ${mergedPayload.command}` : ""}`
+    ).trim().slice(0, 240);
+
+    const task = this.dispatchTask({
+      nodeId: target.nodeId,
+      agentId,
+      runId,
+      title: taskTitle,
+      payload: mergedPayload,
+      offlineStatus: "paused_offline",
+    });
+
+    if (task.status === "paused_offline" || !target.online) {
+      return {
+        queued: true,
+        offline: true,
+        status: task.status,
+        nodeId: target.nodeId,
+        nodeName: target.name,
+        task,
+        message: `Node "${target.name}" (${target.nodeId}) is currently offline. Task "${task.title}" has been queued as paused_offline and will run automatically when it wakes up.`,
+      };
+    }
+
+    const limitMs = Math.max(200, Math.min(180_000, Number(timeoutMs) || 30_000));
+    return await new Promise((resolveWait) => {
+      let settled = false;
+      let timer = null;
+      let unsubscribe = null;
+
+      const finish = (outcome) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (unsubscribe) unsubscribe();
+        resolveWait(outcome);
+      };
+
+      const check = () => {
+        const fresh = this.getTask(task.taskId);
+        if (!fresh) {
+          finish({ queued: false, offline: false, status: "failed", nodeId: target.nodeId, nodeName: target.name, task, error: "Task disappeared" });
+          return;
+        }
+        if (fresh.status === "completed" || fresh.status === "failed") {
+          finish({
+            queued: false,
+            offline: false,
+            status: fresh.status,
+            nodeId: target.nodeId,
+            nodeName: target.name,
+            task: fresh,
+            result: fresh.result ?? null,
+          });
+          return;
+        }
+        if (fresh.status === "paused_offline") {
+          finish({
+            queued: true,
+            offline: true,
+            status: "paused_offline",
+            nodeId: target.nodeId,
+            nodeName: target.name,
+            task: fresh,
+            message: `Node "${target.name}" went offline while running "${fresh.title}". It is paused_offline and will resume automatically when the node wakes up.`,
+          });
+        }
+      };
+
+      unsubscribe = this.store.onChange(check);
+      timer = setTimeout(() => {
+        const fresh = this.getTask(task.taskId) ?? task;
+        finish({
+          queued: false,
+          offline: fresh.status === "paused_offline",
+          timedOut: true,
+          status: fresh.status,
+          nodeId: target.nodeId,
+          nodeName: target.name,
+          task: fresh,
+          result: fresh.result ?? null,
+          message: `Timed out waiting ${limitMs}ms for node "${target.name}" to finish "${fresh.title}" (current status: ${fresh.status}).`,
+        });
+      }, limitMs);
+      timer.unref?.();
+
+      check();
     });
   }
 

@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ActiveMemory, safeMemoryPath } from "../lib/active-memory.mjs";
+import { ActiveMemory, ActiveMemoryConsolidator, safeMemoryPath } from "../lib/active-memory.mjs";
+import { AgentRegistry } from "../lib/agent-registry.mjs";
 import { DeepArchive } from "../lib/deep-archive.mjs";
+import { EmbeddingClient } from "../lib/embeddings.mjs";
+import { openStore } from "../lib/store.mjs";
 
 function tempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -155,5 +158,105 @@ test("remember, forget cascade, hard git erasure, and consolidation watermark tr
   } finally {
     await archive.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ActiveMemory.revert restores prior commit cleanly and ActiveMemoryConsolidator projects USER.md to persistent specialists", async () => {
+  const root = tempDir("kw-am-rev-");
+  const agentsRoot = tempDir("kw-am-agents-");
+  const store = openStore();
+  const archive = await DeepArchive.open();
+  try {
+    const mem = new ActiveMemory({ root, watermarkStore: archive });
+    const v1 = mem.write("user.md", "# User Profile\n\n- Prefers concise bullet points.\n", { rationale: "v1 preference" });
+    const v2 = mem.write("user.md", "# User Profile\n\n- Prefers long essays.\n", { rationale: "v2 preference" });
+    assert.notEqual(v1.commitSha, v2.commitSha);
+
+    const reverted = mem.revert("user.md", v1.commitSha);
+    assert.equal(reverted.path, "user.md");
+    assert.equal(reverted.commitSha, v1.commitSha);
+    assert.match(mem.read("user.md").content, /concise bullet points/);
+    assert.doesNotMatch(mem.read("user.md").content, /long essays/);
+
+    const registry = new AgentRegistry({ store, agentsRoot });
+    registry.create({
+      agentId: "finance-manager",
+      name: "Finance Manager",
+      description: "Tracks cashflow",
+      soul: "# Soul\n\nBe accurate.",
+      userBrief: "# Initial brief\n",
+    });
+
+    await archive.appendEvent({
+      conversationId: "c1",
+      actor: "user",
+      content: "I switched our accounting currency to EUR.",
+      createdAt: "2026-12-01T10:00:00Z",
+    });
+
+    const consolidator = new ActiveMemoryConsolidator({
+      activeMemory: mem,
+      deepArchive: archive,
+      agentRegistry: registry,
+      call: async () => ({
+        edits: [{ path: "user.md", content: "# User Profile\n\n- Prefers concise bullet points.\n- Accounting currency: EUR.\n" }],
+        rationale: "record EUR currency preference",
+      }),
+    });
+
+    const out = await consolidator.run({ trigger: "test" });
+    assert.equal(out.processedEvents, 1);
+    assert.deepEqual(out.updatedFiles, ["user.md"]);
+    assert.deepEqual(out.projectedAgents, ["finance-manager"]);
+    const specialistUserMd = registry.readSpecialistContext("finance-manager").user;
+    assert.match(specialistUserMd, /Accounting currency: EUR/);
+  } finally {
+    await archive.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(agentsRoot, { recursive: true, force: true });
+  }
+});
+
+test("EmbeddingClient auto-detects Ollama embeddinggemma, falls back to OpenAI key, or degrades to FTS-only with zero errors", async () => {
+  let ollamaProbes = 0;
+  const ollamaClient = new EmbeddingClient({
+    url: null,
+    env: {},
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/api/tags")) {
+        ollamaProbes++;
+        return new Response(JSON.stringify({ models: [{ name: "embeddinggemma:latest" }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ embeddings: [new Array(768).fill(0.1)] }), { status: 200 });
+    },
+  });
+  const backend1 = await ollamaClient.resolveBackend();
+  assert.equal(backend1.kind, "ollama");
+  assert.equal(backend1.model, "embeddinggemma:latest");
+  assert.equal(ollamaProbes, 1);
+  // Cached lazily on second call
+  await ollamaClient.resolveBackend();
+  assert.equal(ollamaProbes, 1);
+
+  const ftsOnlyClient = new EmbeddingClient({
+    url: null,
+    env: {},
+    fetchImpl: async () => { throw new Error("ECONNREFUSED"); },
+  });
+  assert.equal(await ftsOnlyClient.isAvailable(), false);
+  const archive = await DeepArchive.open({ embeddings: ftsOnlyClient });
+  try {
+    await archive.indexArchiveItem({
+      kind: "doc",
+      title: "FTS fallback note",
+      preview: "Works smoothly without embeddings.",
+      body: "PostgreSQL tsvector full-text search handles retrieval cleanly.",
+    });
+    const hits = await archive.searchSemantic({ probes: ["tsvector full-text"], limit: 5 });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].title, "FTS fallback note");
+  } finally {
+    await archive.close();
   }
 });

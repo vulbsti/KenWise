@@ -35,9 +35,15 @@ export const TOOLS = {
   // Checks name work by its title; EV knows it by the id its work list shows.
   messageTask: { name: "message_task", args: ({ task, text = "", stop = false }, shown = "") => ({ task: workId(shown, task) ?? task, text, stop }) },
   // quote is the person's own words the memory rests on; without one it is a guess.
-  remember: { name: "remember", args: ({ text, quote = null }) => ({ text, ...(quote ? { quote } : {}) }) },
-  // ids are what search and read gave: memory:…, message:…, session:…, history:….
-  forget: { name: "forget", args: ({ ids }) => ({ ids: [].concat(ids) }) },
+  remember: { name: "remember", args: ({ text, quote = null, path = null, key = null }) => ({ text, ...(quote ? { quote } : {}), ...(path ? { path } : {}), ...(key ? { key } : {}) }) },
+  readMemory: { name: "read_memory", args: ({ path = "INDEX.md" } = {}) => ({ path }) },
+  saveMemory: { name: "save_memory", args: ({ path, content, rationale = null }) => ({ path, content, ...(rationale ? { rationale } : {}) }) },
+  searchArchive: { name: "search_archive", args: ({ query = "", mode = null, from = null, to = null, limit = null } = {}) => ({ query, ...(mode ? { mode } : {}), ...(from ? { from } : {}), ...(to ? { to } : {}), ...(limit ? { limit } : {}) }) },
+  nodeTask: { name: "node_task", args: ({ nodeId = null, action, path = null, content = null, command = null, rationale = null }) => ({ ...(nodeId ? { node_id: nodeId } : {}), action, ...(path ? { path } : {}), ...(content !== null && content !== undefined ? { content } : {}), ...(command ? { command } : {}), ...(rationale ? { rationale } : {}) }) },
+  manageSchedule: { name: "manage_schedule", args: (args) => args },
+  manageProject: { name: "manage_project", args: (args) => args },
+  // ids or query/paths to erase across Active Memory, Deep Archive, and store.
+  forget: { name: "forget", args: ({ ids = null, query = null, paths = null, hardErase = true }) => ({ ...(ids ? { ids: [].concat(ids) } : {}), ...(query ? { query } : {}), ...(paths ? { paths: [].concat(paths) } : {}), hard_erase: hardErase }) },
   // A folder the person let agents change; quote is their words that allow it.
   grant: { name: "grant", args: ({ folder, scope = "always", work = null, quote = null }) => ({ folder, scope, ...(work ? { work } : {}), ...(quote ? { quote } : {}) }) },
   // The reviewer's own tools.

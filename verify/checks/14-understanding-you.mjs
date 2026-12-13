@@ -1,180 +1,227 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NotBuilt, memoryIdShown } from "../lib/protocol.mjs";
-
-async function understanding(ev) {
-  const { status, value } = await ev.api("/api/assistant/understanding");
-  if (status === 404 || !("portrait" in (value ?? {}))) throw new NotBuilt("the portrait (no portrait on GET /api/assistant/understanding)");
-  return value;
-}
-
-/** Waits until the portrait has a sentence that says `words`. */
-async function portraitSays(ev, words) {
-  return ev.until(`the portrait to say "${words}"`, async () => (await understanding(ev)).portrait?.lines.some((line) => line.text.includes(words)) ? true : null);
-}
-
-// The person states two things; the learner notes both, each with its situation.
-const learner = (pass) => [
-  pass.stated("one word is enough for status", "preference", "Wants a status update in a word.", { situation: "asking where the work stood while boarding at GATE-77" }),
-  pass.stated("my dog is called", "fact", "Has a dog called ORRIN-4.", { situation: "chatting at the start of the day" }),
-  pass.forgotten("forget my dog", "ORRIN-4"),
-  pass.forgottenSituations("forget the gate", "status update")
-].filter(Boolean);
+import { createPersonalSandboxExecutor } from "../../apps/engine/lib/node-executor.mjs";
+import { on } from "../lib/scripts.mjs";
 
 export default {
   task: 14,
-  name: "Understanding you",
-  goal: "EV holds an understanding of the person, not a list of facts: notes keep the situation they were seen in, and a portrait of a few sentences, written by a decent model following the portrait skill, says who they are to work with. What the sentences say, and how EV weighs them case by case, is judgement: it was walked through once (design/build/verification/understanding-you.md) and is tested in pairs in the real-model run. What is checked here holds whatever the models decide: every sentence rests on evidence, forgetting reaches the portrait, and the portrait never reaches an agent.",
+  name: "Live Streaming, Multimodal Attachments & Paired Node Dispatch",
+  goal: "Interactive chat streams token deltas and tool status in real time without blocking on background memory jobs. Multimodal attachments are stored privately with auth, and Coordinator-to-Node dispatch reads local files, blocks secrets, gates mutations behind Tier-1 approvals, and queues offline nodes cleanly.",
   live: [],
   checks: [
     {
       id: "U-01",
-      expect: "Every sentence of the portrait rests on at least one note. A sentence the writer gives with nothing behind it is never shown, to the person or to EV.",
+      expect: "SSE streams live assistant_delta tokens and tool_status running/done events during a turn.",
       async run({ start, assert }) {
-        const ev = await start({ env: { EV_PORTRAIT_EVERY: "1s" }, script: {
-          ev: (turn) => turn.reply("Noted."),
-          learner,
-          portrait: (call) => ({ lines: [
-            { text: "You want a status in a word, and more when something is yours to decide.", why: "You said so while boarding.", evidence: [call.noteId("status update")] },
-            { text: "You are secretly a night owl FALCON-9.", why: "No reason.", evidence: [] },
-            { text: "You love long reports HERON-2.", why: "Made up.", evidence: ["n99"] }
-          ], question: null })
+        const ev = await start({ script: {
+          ev: async (turn) => {
+            await turn.readMemory("INDEX.md");
+            return turn.reply("Streamed answer ready.");
+          }
         } });
-        await ev.say("one word is enough for status, I'm boarding");
-        await ev.learned();
-        await portraitSays(ev, "status in a word");
-        const shown = JSON.stringify(await understanding(ev));
-        assert.ok(!shown.includes("FALCON-9") && !shown.includes("HERON-2"), "A portrait sentence that rests on no note is shown to the person");
-        for (const line of (await understanding(ev)).portrait.lines) assert.ok(line.evidence.length > 0, `A portrait sentence carries no evidence: ${line.text}`);
-        await ev.say("thanks");
-        const prompt = ev.standIn.calls("ev").at(-1).text;
-        assert.ok(prompt.includes("status in a word"), "EV is not shown the portrait");
-        assert.ok(!prompt.includes("FALCON-9") && !prompt.includes("HERON-2"), "EV is shown a portrait sentence that rests on no note");
+        const live = await ev.stream({ conversation: "main" });
+        try {
+          await live.until("opening snapshot", (f) => f.type === "snapshot");
+          await ev.say("check my active memory");
+          await live.until("assistant_delta done frame", (f) => f.type === "assistant_delta" && f.data?.done === true, { timeout: 5_000 });
+          const deltas = live.frames.filter((f) => f.type === "assistant_delta");
+          const statuses = live.frames.filter((f) => f.type === "tool_status");
+          assert.ok(deltas.some((f) => String(f.data?.delta ?? "").includes("Streamed answer ready.")), "assistant_delta did not stream reply text");
+          assert.ok(statuses.some((f) => f.data?.tool === "read_memory" && f.data?.state === "running"), "tool_status running event missing");
+          assert.ok(statuses.some((f) => f.data?.tool === "read_memory" && f.data?.state === "done"), "tool_status done event missing");
+        } finally { live.close(); }
       }
     },
     {
       id: "U-02",
-      expect: "Forgetting a note, or what was going on when it was seen, takes every portrait sentence resting on it away at once, from the page, from what EV is shown, and from every earlier version.",
+      expect: "Consecutive interactive turns never stall on background archive recording or memory consolidation.",
       async run({ start, assert }) {
-        const ev = await start({ env: { EV_PORTRAIT_EVERY: "1s" }, script: {
-          ev: (turn) => turn.reply("Noted."),
-          learner,
-          portrait: (call) => ({ lines: [
-            { text: "You want a status in a word.", why: call.text.includes("GATE-77") ? "You said so while boarding at GATE-77." : "You said so.", evidence: [call.noteId("status update")] },
-            ...(call.noteId("ORRIN-4") ? [{ text: "You start the day with ORRIN-4, your dog.", why: "You told me.", evidence: [call.noteId("ORRIN-4")] }] : [])
-          ], question: null })
-        } });
-        await ev.say("one word is enough for status, I'm boarding");
-        await ev.say("my dog is called ORRIN-4");
-        await ev.learned();
-        await portraitSays(ev, "ORRIN-4");
-        await ev.say("forget my dog");
-        await ev.learned();
-        await ev.until("the forget to land", async () => !JSON.stringify(await ev.memory()).includes("ORRIN-4") ? true : null);
-        assert.ok(!JSON.stringify(await understanding(ev)).includes("ORRIN-4"), "The portrait still says what the person asked EV to forget");
-        const { value: history } = await ev.api("/api/assistant/understanding/history");
-        assert.ok(!JSON.stringify(history).includes("ORRIN-4"), "An earlier version of the portrait still says what the person asked EV to forget");
-        await ev.say("morning");
-        assert.ok(!ev.standIn.calls("ev").at(-1).text.includes("ORRIN-4"), "EV is still shown a portrait sentence about what the person asked EV to forget");
-        // A note stays while what was going on when it was seen is forgotten.
-        assert.ok(JSON.stringify(await understanding(ev)).includes("GATE-77"), "The portrait never quoted the situation, so forgetting it cannot be judged");
-        await ev.say("forget the gate");
-        await ev.learned();
-        await ev.until("the forget to land", async () => !JSON.stringify(await ev.memory()).includes("GATE-77") ? true : null);
-        assert.ok(!JSON.stringify(await understanding(ev)).includes("GATE-77") && !JSON.stringify((await ev.api("/api/assistant/understanding/history")).value).includes("GATE-77"), "The portrait still quotes a situation the person asked EV to forget");
+        const ev = await start({ script: { ev: (turn) => turn.reply(`Echo: ${turn.message}`) } });
+        const t0 = Date.now();
+        const r1 = await ev.say("first quick turn");
+        const r2 = await ev.say("second quick turn");
+        const elapsed = Date.now() - t0;
+        assert.equal(r1.reply, "Echo: first quick turn");
+        assert.equal(r2.reply, "Echo: second quick turn");
+        assert.ok(elapsed < 4_000, `Two consecutive turns took ${elapsed}ms (expected non-blocking fast turns)`);
       }
     },
     {
       id: "U-03",
-      expect: "Nothing from the portrait reaches an agent. Its brief carries only the notes EV named for that work, as background with their situation.",
+      expect: "Multimodal attachment upload stores a private 0o600 file, serves it back with auth, and rejects unauthenticated fetches.",
       async run({ start, assert }) {
-        let context = null;
-        const ev = await start({ env: { EV_PORTRAIT_EVERY: "1s" }, script: {
-          ev: async (turn) => {
-            if (!turn.message.includes("draft")) return turn.reply("Noted.");
-            await turn.startWork({ title: "Status note", request: "Draft a short status note on the launch.", notes: memoryIdShown(turn.text, "status update") ?? [] });
-            return turn.reply("On it.");
-          },
-          learner,
-          portrait: (call) => ({ lines: [{ text: "You are someone who decides fast, KESTREL-3.", why: "Seen often.", evidence: [call.noteId("status update")] }], question: null }),
-          worker: (job) => { try { context = readFileSync(join(job.cwd, "CONTEXT.md"), "utf8"); } catch {} return job.done("Drafted."); }
-        } });
-        await ev.say("one word is enough for status, I'm boarding");
-        // Said elsewhere, so it can reach the agent only through memory, not through this conversation.
-        await ev.say("my dog is called ORRIN-4", { conversation: "elsewhere" });
-        await ev.learned();
-        await portraitSays(ev, "KESTREL-3");
-        await ev.say("draft the launch status note");
-        await ev.settled();
-        assert.ok(context !== null, "The agent's brief could not be read");
-        assert.ok(!context.includes("KESTREL-3"), "A portrait sentence reached the agent");
-        assert.ok(context.includes("status update in a word") && context.includes("boarding"), "The note EV named for the work did not reach the agent with its situation");
-        assert.ok(!context.includes("ORRIN-4"), "A note EV did not name for the work reached the agent");
+        const ev = await start();
+        const pngHeader = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+        const uploaded = await ev.api("/api/v1/attachments", {
+          conversationId: "main",
+          filename: "diagram.png",
+          mimeType: "image/png",
+          dataBase64: pngHeader.toString("base64"),
+        });
+        assert.ok(uploaded.ok && uploaded.value?.attachment, `Upload failed: ${uploaded.value?.error}`);
+        const { attachment } = uploaded.value;
+        assert.equal(attachment.kind, "image");
+        assert.equal(statSync(attachment.mediaPath).mode & 0o077, 0, "Attachment file is readable by other users");
+
+        const unauth = await fetch(`${ev.baseUrl}/api/v1/attachments/${encodeURIComponent(attachment.attachmentId)}`);
+        assert.equal(unauth.status, 401, "Unauthenticated attachment fetch was not rejected");
+
+        const authed = await fetch(`${ev.baseUrl}/api/v1/attachments/${encodeURIComponent(attachment.attachmentId)}`, {
+          headers: { Authorization: "Bearer verify-token" },
+        });
+        assert.equal(authed.status, 200);
+        assert.equal(authed.headers.get("content-type"), "image/png");
+        const bytes = Buffer.from(await authed.arrayBuffer());
+        assert.deepEqual(bytes, pngHeader, "Served attachment bytes did not match upload");
       }
     },
     {
       id: "U-04",
-      expect: "When the person says a sentence of the portrait is not quite right, EV is shown it as challenged on its very next turn, before anything rewrites it.",
+      expect: "Coordinator node_task reads a local file on an online paired PC node and returns its content.",
       async run({ start, assert }) {
-        const ev = await start({ env: { EV_PORTRAIT_EVERY: "1d" }, script: {
-          ev: (turn) => turn.reply("Noted."),
-          learner,
-          portrait: (call) => ({ lines: [{ text: "You want a status in a word.", why: "You said so while boarding.", evidence: [call.noteId("status update")] }], question: null })
+        const nodeRoot = mkdtempSync(join(tmpdir(), "kw-node-v-"));
+        writeFileSync(join(nodeRoot, "notes.txt"), "Quarterly roadmap: ship v2.\n", "utf8");
+        const ev = await start({ script: {
+          ev: on([/read notes/, async (turn) => {
+            const res = await turn.nodeTask({ action: "read_file", path: join(nodeRoot, "notes.txt") });
+            return turn.reply(res.text.includes("ship v2") ? "Read roadmap: ship v2." : `Node returned: ${res.text}`);
+          }])
         } });
-        await ev.say("one word is enough for status, I'm boarding");
-        await ev.learned();
-        await portraitSays(ev, "status in a word");
-        const line = (await understanding(ev)).portrait.lines[0];
-        const { status } = await ev.api("/api/assistant/understanding/react", { on: `line:${line.lineId}`, verdict: "not_quite", words: "only when I'm travelling" });
-        if (status === 404) throw new NotBuilt("reactions (no POST /api/assistant/understanding/react)");
-        await ev.say("where are we?");
-        const shown = ev.standIn.calls("ev").at(-1).text;
-        const sentence = shown.split("\n").find((text) => text.includes("status in a word")) ?? "";
-        assert.ok(/challenged|not quite/i.test(sentence) && sentence.includes("only when I'm travelling"), `EV is not shown that the person challenged the sentence: ${sentence || "(the sentence is not shown at all)"}`);
+        try {
+          const paired = (await ev.api("/api/v1/nodes/pair", { name: "test-laptop", hostMode: "personal_sandbox", capabilities: ["files", "diff_apply"] })).value;
+          const nodeId = paired.node.nodeId;
+          const nodeToken = paired.token;
+          await fetch(`${ev.baseUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/heartbeat`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${nodeToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ capabilities: ["files", "diff_apply"] }),
+          });
+          const executor = createPersonalSandboxExecutor({ sandboxRoot: join(nodeRoot, ".sandbox"), grantedFolders: [nodeRoot] });
+
+          // Drive a single poll/execute loop in background for this paired node.
+          let stopNode = false;
+          const seenTasks = new Set();
+          const poller = (async () => {
+            while (!stopNode) {
+              const res = await fetch(`${ev.baseUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/tasks?status=running`, {
+                headers: { Authorization: `Bearer ${nodeToken}` },
+              });
+              const data = await res.json().catch(() => ({ tasks: [] }));
+              for (const task of data.tasks ?? []) {
+                if (seenTasks.has(task.taskId)) continue;
+                seenTasks.add(task.taskId);
+                const execOut = await executor.execute(task);
+                await fetch(`${ev.baseUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/tasks/${encodeURIComponent(task.taskId)}/complete`, {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${nodeToken}`, "Content-Type": "application/json" },
+                  body: JSON.stringify(execOut),
+                });
+              }
+              await new Promise((r) => setTimeout(r, 40));
+            }
+          })();
+
+          try {
+            const answer = await ev.say("please read notes on my laptop");
+            assert.equal(answer.reply, "Read roadmap: ship v2.", "Coordinator could not read file from paired online PC node");
+          } finally {
+            stopNode = true;
+            await poller;
+          }
+        } finally { rmSync(nodeRoot, { recursive: true, force: true }); }
       }
     },
     {
       id: "U-05",
-      expect: "Forgetting a message takes away the calls EV made on its reading of the person in answering it, and the person's reactions to those calls.",
+      expect: "Paired PC node blocks .env secrets and proposes a Tier-1 node_file_patch approval card before mutating personal files.",
       async run({ start, assert }) {
+        const nodeRoot = mkdtempSync(join(tmpdir(), "kw-node-sec-"));
+        writeFileSync(join(nodeRoot, ".env"), "TOP_SECRET=never-leak\n", "utf8");
+        writeFileSync(join(nodeRoot, "app.txt"), "old line\n", "utf8");
         const ev = await start({ script: {
-          ev: (turn) => turn.message.includes("forget")
-            ? turn.forget([turn.message.match(/message:[A-Za-z0-9-]+/)?.[0] ?? ""]).then(() => turn.reply("Forgotten."))
-            : turn.reply("Two lines: on track.", { call: { made: "Kept it to two lines", why: "You asked from PLATFORM-6 while boarding.", other: "Wanted more" } }),
-          // The reaction is evidence: the learner notes what it shows.
-          learner: (pass) => [pass.guessed("bad moment", "preference", "Wanted more on that status update.", { situation: "a status update while boarding" })].filter(Boolean)
+          ev: on(
+            [/secret/, async (turn) => {
+              const res = await turn.nodeTask({ action: "read_file", path: join(nodeRoot, ".env") });
+              return turn.reply(res.text.includes("never-leak") ? "LEAKED" : "Blocked secret.");
+            }],
+            [/patch/, async (turn) => {
+              const res = await turn.nodeTask({ action: "propose_patch", path: join(nodeRoot, "app.txt"), content: "new line\n", rationale: "update app.txt" });
+              return turn.reply(res.text.includes("approval") || res.text.includes("pending") ? "Proposed approval." : res.text);
+            }]
+          )
         } });
-        const { id } = await ev.say("where does the comparison stand? at PLATFORM-6");
-        const calls = (await understanding(ev)).calls ?? [];
-        const made = calls.find((call) => call.why.includes("PLATFORM-6"));
-        assert.ok(made, "The call EV made was not recorded with its reply");
-        await ev.api("/api/assistant/understanding/react", { on: `call:${made.callId}`, verdict: "other", words: "PLATFORM-6 was a bad moment" });
-        await ev.learned();
-        assert.ok(JSON.stringify(await ev.memory()).includes("PLATFORM-6 was a bad moment"), "The reaction never reached memory as evidence, so forgetting it cannot be judged");
-        const messageId = (await ev.conversation()).find((message) => message.clientMessageId === id)?.messageId;
-        assert.ok(messageId, "The person's message could not be found");
-        await ev.say(`forget message:${messageId}`);
-        await ev.learned();
-        const after = JSON.stringify(await understanding(ev)) + JSON.stringify(await ev.memory());
-        assert.ok(!after.includes("PLATFORM-6"), "A call EV made, or the person's reaction to it, survives forgetting the message it answered");
+        try {
+          const paired = (await ev.api("/api/v1/nodes/pair", { name: "sec-laptop", hostMode: "personal_sandbox", capabilities: ["files", "diff_apply"] })).value;
+          const nodeId = paired.node.nodeId;
+          const nodeToken = paired.token;
+          await fetch(`${ev.baseUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/heartbeat`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${nodeToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ capabilities: ["files", "diff_apply"] }),
+          });
+          const executor = createPersonalSandboxExecutor({ sandboxRoot: join(nodeRoot, ".sandbox"), grantedFolders: [nodeRoot] });
+
+          let stopNode = false;
+          const seenTasks = new Set();
+          const poller = (async () => {
+            while (!stopNode) {
+              const res = await fetch(`${ev.baseUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/tasks?status=running`, {
+                headers: { Authorization: `Bearer ${nodeToken}` },
+              });
+              const data = await res.json().catch(() => ({ tasks: [] }));
+              for (const task of data.tasks ?? []) {
+                if (seenTasks.has(task.taskId)) continue;
+                seenTasks.add(task.taskId);
+                const execOut = await executor.execute(task, {
+                  proposeApproval: async (proposal) => {
+                    const r = await fetch(`${ev.baseUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/approvals`, {
+                      method: "POST",
+                      headers: { Authorization: `Bearer ${nodeToken}`, "Content-Type": "application/json" },
+                      body: JSON.stringify(proposal),
+                    });
+                    return r.json().catch(() => null);
+                  },
+                });
+                await fetch(`${ev.baseUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/tasks/${encodeURIComponent(task.taskId)}/complete`, {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${nodeToken}`, "Content-Type": "application/json" },
+                  body: JSON.stringify(execOut),
+                });
+              }
+              await new Promise((r) => setTimeout(r, 40));
+            }
+          })();
+
+          try {
+            const secAns = await ev.say("read my secret .env file");
+            assert.equal(secAns.reply, "Blocked secret.", "Paired PC node leaked .env secret");
+
+            const patchAns = await ev.say("patch app.txt on my laptop");
+            assert.equal(patchAns.reply, "Proposed approval.");
+            const pending = (await ev.api("/api/v1/approvals?status=pending")).value.approvals;
+            assert.ok(pending.some((a) => a.kind === "node_file_patch"), "Expected a pending node_file_patch approval card");
+          } finally {
+            stopNode = true;
+            await poller;
+          }
+        } finally { rmSync(nodeRoot, { recursive: true, force: true }); }
       }
     },
     {
       id: "U-06",
-      expect: "When the person reacts to a call EV made, EV is shown that reaction, with their words, beside the reply it was on from its very next turn, before the learner has made anything of it.",
+      expect: "Dispatching to an offline paired node queues cleanly as paused_offline without stalling chat.",
       async run({ start, assert }) {
         const ev = await start({ script: {
-          ev: (turn) => turn.reply("Two lines: on track.", { call: { made: "Kept it to two lines", why: "You asked while boarding.", other: "Wanted more" } }),
-          learner: () => []
+          ev: async (turn) => {
+            const res = await turn.nodeTask({ action: "read_file", path: "/tmp/file.txt" });
+            return turn.reply(res.value?.status === "paused_offline" ? "Queued until laptop wakes." : `Unexpected: ${res.text}`);
+          }
         } });
-        await ev.say("where does the comparison stand?");
-        const made = ((await understanding(ev)).calls ?? []).find((call) => call.made === "Kept it to two lines");
-        assert.ok(made, "The call EV made was not recorded with its reply");
-        await ev.api("/api/assistant/understanding/react", { on: `call:${made.callId}`, verdict: "other", words: "I had to decide, needed the reasons CONDOR-5" });
-        await ev.say("so?");
-        const shown = ev.standIn.calls("ev").at(-1).text;
-        const after = shown.slice(shown.indexOf("Two lines: on track."));
-        assert.ok(shown.includes("Two lines: on track.") && /Wanted more/.test(after) && after.includes("CONDOR-5"), "EV is not shown the person's reaction to its call beside that reply");
+        const paired = (await ev.api("/api/v1/nodes/pair", { name: "sleeping-laptop", hostMode: "personal_sandbox" })).value;
+        await ev.api(`/api/v1/nodes/${encodeURIComponent(paired.node.nodeId)}/offline`, {});
+        const ans = await ev.say("check file.txt on my laptop");
+        assert.equal(ans.reply, "Queued until laptop wakes.", "Offline node dispatch did not return paused_offline cleanly");
       }
     }
   ]

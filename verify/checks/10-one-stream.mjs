@@ -86,15 +86,19 @@ export default {
       expect: "Forgetting something takes it off an open page at once, without a reload.",
       async run({ start, assert, sleep }) {
         const marker = "HALDANE-31";
-        const ev = await start({ script: { ev: (turn) => turn.reply("Done."), learner: remembersAndForgets(marker, `Bike lock code is ${marker}.`) } });
+        const ev = await start({ script: {
+          ev: async (turn) => {
+            if (turn.message.includes(marker)) { await turn.remember(`Bike lock code is ${marker}.`, { quote: `my bike lock code is ${marker}` }); return turn.reply("Saved."); }
+            if (turn.message.includes("forget")) { await turn.forget({ query: marker }); return turn.reply("Forgotten."); }
+            return turn.reply("Done.");
+          }
+        } });
         const live = await ev.stream();
         try {
           await ev.say(`my bike lock code is ${marker}`);
-          await ev.learned();
           await live.until("the message to reach the page", (frame) => JSON.stringify(frame.data).includes(marker));
           await ev.say("forget my bike lock code");
-          await ev.learned();
-          await sleep(500);
+          await sleep(300);
           await live.until("the page to hear about the forgetting", (frame) => frame.type !== "snapshot" && [...picture(live.frames).messages.values()].every((message) => !message.content.includes(marker)), { timeout: 5_000 })
             .catch(() => assert.fail("The forgotten text is still on the open page"));
         } finally { live.close(); }

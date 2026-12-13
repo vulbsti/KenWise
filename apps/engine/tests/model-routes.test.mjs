@@ -53,24 +53,35 @@ test("when the subscription runs out and only a pay-per-token route is left, not
   assert.throws(() => routes.pick(model, "X"), (error) => error.wait?.reason === "limited" && error.wait.provider === "opencode-go");
 });
 
-test("the monthly cap on paid spend is never crossed without the person's say-so, whatever the limit setting", async () => {
+test("the monthly cap on paid spend is never crossed without the person's say-so, deterministically with zero hidden LLM calls", async () => {
   const { openStore } = await import("../lib/store.mjs");
-  const { LimitDecision } = await import("../lib/limit-decision.mjs");
   const store = openStore();
   const connections = await Connections.open({ store, env: { OPENCODE_API_KEY: "key" } });
-  const routes = new ModelRoutes({ connections });
-  const decision = new LimitDecision({ store, routes, log: () => {}, call: async () => ({ choice: "switch", why: "test" }) });
+  const notices = [];
+  const routes = new ModelRoutes({ connections, onSwitch: (n) => notices.push(n) });
   const model = connections.models.getModel("opencode-go", "claude-haiku-5-5");
-  decision.save({ choice: "switch", monthlyCapUsd: 1 });
+  routes.saveLimitPolicy({ choice: "switch", monthlyCapUsd: 1 });
   connections.limited(connections.serving("opencode-go"), 3_600_000);
-  // Under the cap, "always switch" moves to the paid route at once.
+  // Under the cap, "switch" moves to the paid route at once.
   assert.equal(routes.pick(model, "X", { subject: "work:w1" }).model.provider, "opencode");
+  assert.equal(notices.length, 1);
   routes.record({ role: "agent", workId: "w1", model: connections.models.getModel("opencode", "claude-haiku-5-5"), connectionId: connections.serving("opencode").id, outcome: "ok", tokens: { input: 20_000_000, output: 0, cached: 0 } });
   // Past it, nothing more is paid for, whatever the setting says...
   assert.throws(() => routes.pick(model, "X", { subject: "work:w2" }), (error) => error.wait?.reason === "cap");
   assert.throws(() => routes.pick(model, "X", { subject: "work:w1", stick: "w1" }), (error) => error.wait?.reason === "cap");
   // ...until the person says so.
-  decision.allow();
+  routes.allowLimitOverride();
   assert.equal(routes.pick(model, "X", { subject: "work:w2" }).model.provider, "opencode");
   store.close();
+});
+
+test("fallback and forWork pick the first ready user-connected provider without hardcoding opencode-go", async () => {
+  const connections = await Connections.open({ env: {} });
+  connections.save({ provider: "openai", method: "key", credential: { type: "api_key", key: "sk-test" } });
+  const routes = new ModelRoutes({ connections, env: {} });
+  const picked = routes.fallback();
+  assert.ok(picked, "expected a ready model from connected OpenAI account");
+  assert.equal(picked.provider, "openai");
+  const workerPick = routes.forWork({ input: { metadata: {} } });
+  assert.equal(workerPick.provider, "openai");
 });

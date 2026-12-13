@@ -58,6 +58,28 @@
     "EngineConnectionMode": [
       "local",
       "remote"
+    ],
+    "ToolStatusState": [
+      "running",
+      "done",
+      "error"
+    ],
+    "ScheduleKind": [
+      "morning_brief",
+      "reminder",
+      "routine",
+      "consolidation"
+    ],
+    "ActionCardStatus": [
+      "pending",
+      "accepted",
+      "dismissed"
+    ],
+    "AttachmentKind": [
+      "image",
+      "audio",
+      "video",
+      "file"
     ]
   },
   "models": {
@@ -200,7 +222,90 @@
         "run": "RunRecord?",
         "approval": "ApprovalCard?",
         "node": "NodeStatus?",
-        "agent": "AgentRecord?"
+        "agent": "AgentRecord?",
+        "assistantDelta": "AssistantDeltaEvent?",
+        "toolStatus": "ToolStatusEvent?",
+        "actionCard": "ActionCard?",
+        "schedule": "Schedule?",
+        "project": "Project?",
+        "attachment": "Attachment?"
+      }
+    },
+    "AssistantDeltaEvent": {
+      "required": ["conversationId", "messageId", "delta", "done"],
+      "fields": {
+        "conversationId": "string",
+        "messageId": "string",
+        "delta": "string",
+        "done": "boolean"
+      }
+    },
+    "ToolStatusEvent": {
+      "required": ["conversationId", "tool", "label", "state"],
+      "fields": {
+        "conversationId": "string",
+        "tool": "string",
+        "label": "string",
+        "state": "ToolStatusState"
+      }
+    },
+    "Project": {
+      "required": ["projectId", "slug", "title", "description", "memoryPath", "createdAt", "updatedAt"],
+      "fields": {
+        "projectId": "string",
+        "slug": "string",
+        "title": "string",
+        "description": "string",
+        "folderPath": "string?",
+        "memoryPath": "string",
+        "specialistId": "string?",
+        "conversationId": "string?",
+        "createdAt": "string",
+        "updatedAt": "string"
+      }
+    },
+    "Schedule": {
+      "required": ["scheduleId", "name", "kind", "cron", "prompt", "enabled"],
+      "fields": {
+        "scheduleId": "string",
+        "name": "string",
+        "kind": "ScheduleKind",
+        "cron": "string",
+        "prompt": "string",
+        "agentId": "string?",
+        "projectId": "string?",
+        "enabled": "boolean",
+        "lastRunAt": "string?",
+        "nextRunAt": "string?",
+        "lastOutcome": "string?"
+      }
+    },
+    "ActionCard": {
+      "required": ["cardId", "conversationId", "title", "summary", "kind", "actionLabel", "payloadJson", "status", "createdAt"],
+      "fields": {
+        "cardId": "string",
+        "conversationId": "string",
+        "title": "string",
+        "summary": "string",
+        "kind": "string",
+        "actionLabel": "string",
+        "payloadJson": "string",
+        "status": "ActionCardStatus",
+        "createdAt": "string",
+        "resolvedAt": "string?"
+      }
+    },
+    "Attachment": {
+      "required": ["attachmentId", "conversationId", "filename", "mimeType", "bytes", "mediaPath", "kind", "createdAt"],
+      "fields": {
+        "attachmentId": "string",
+        "conversationId": "string",
+        "filename": "string",
+        "mimeType": "string",
+        "bytes": "int",
+        "mediaPath": "string",
+        "kind": "AttachmentKind",
+        "createdAt": "string"
       }
     },
     "ClientPairingCode": {

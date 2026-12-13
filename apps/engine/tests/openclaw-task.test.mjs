@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { openClawTaskConfig, parseOpenClawOutput } from "../lib/openclaw-worker-adapter.mjs";
+import { openClawCommand, openClawTaskConfig, parseOpenClawOutput, probeContainerRuntime } from "../lib/openclaw-worker-adapter.mjs";
 import { validateOpenClawTaskReport } from "../lib/openclaw-task-report.mjs";
 import { reviewOpenClawReport } from "../lib/ev-quality-gate.mjs";
 import { modelReply, shownInput } from "./model-reply.mjs";
@@ -45,46 +45,72 @@ test("X research requires a direct post link for the requested account", () => {
   assert.equal(inline.evidence[0].url, "https://x.com/tibo/status/123");
 });
 
-test("independent review checks source text and can reject an incomplete answer", async () => {
+test("review does not fetch arbitrary external URLs directly and honors review tier", async () => {
+  let externalFetched = false;
   let reviewedInput = "";
   const fetchImpl = async (url, options) => {
-    if (url === "https://opencode.ai/docs/go/") {
-      return new Response("<html><body>Your client should send x-opencode-session for each conversation.</body></html>", { status: 200 });
+    if (String(url).includes("opencode.ai/docs") || String(url).includes("x.com")) {
+      externalFetched = true;
+      return new Response("<html>should not be scraped</html>", { status: 200 });
     }
-    assert.equal(String(url), "https://opencode.ai/inference/go/openai/v1/responses");
     reviewedInput = shownInput(options);
-    return modelReply('{"pass":false,"issues":["Missing session header"],"summary":"Incomplete"}');
+    return modelReply('{"pass":false,"issues":["Missing verification"],"summary":"Incomplete"}');
   };
   const verdict = await reviewOpenClawReport({
     taskId: "agent-review",
-    request: "What headers does OpenCode Go require?",
-    report: { answer: "I found the endpoint.", evidence: [{ url: "https://opencode.ai/docs/go/" }] },
+    request: "Summarize the docs",
+    tier: "light",
+    report: { answer: "I found the endpoint.", evidence: [{ url: "https://opencode.ai/docs/go/" }, { url: "https://x.com/tibo/status/1951196640309563807" }] },
     apiKey: "test-only",
     fetchImpl
   });
+  assert.equal(externalFetched, false, "reviewer must not scrape hardcoded prototype hosts");
   assert.equal(verdict.pass, false);
-  assert.deepEqual(verdict.issues, ["Missing session header"]);
-  assert.match(reviewedInput, /x-opencode-session/);
+  assert.equal(verdict.tier, "light");
+  assert.match(reviewedInput, /review tier: light/);
 });
 
-test("links missing from an exact X quote reach the reviewer as an observation", async () => {
-  let reviewedInput = "";
-  const verdict = await reviewOpenClawReport({
-    taskId: "agent-exact-x",
-    request: "Give the exact text of @tibo's post",
-    report: { answer: "Que faites-vous encore ici ?", evidence: [{ url: "https://x.com/tibo/status/1951196640309563807" }] },
-    apiKey: "test-only",
-    fetchImpl: async (url, options) => {
-      if (url === "https://x.com/tibo/status/1951196640309563807") {
-        return new Response('<html><body>full_text:"Que faites-vous encore ici ? https://t.co/07YYB4H7fU"</body></html>', { status: 200 });
+test("snap-Docker probe drops --init while preserving no-new-privileges when docker-init fails with EPERM", async () => {
+  const calls = [];
+  const probe = await probeContainerRuntime("docker", "ev-openclaw", {
+    uid: 1000,
+    gid: 1000,
+    runner: async (_cli, args) => {
+      calls.push(args);
+      if (args.includes("--init") && args.includes("no-new-privileges")) {
+        return { ok: false, stderr: "exec /sbin/docker-init: operation not permitted" };
       }
-      reviewedInput = shownInput(options);
-      return modelReply('{"verdict":"revise","missing":["The post link"],"feedback":["Include https://t.co/07YYB4H7fU"],"summary":"Quote is incomplete"}');
-    }
+      return { ok: true, stderr: "" };
+    },
   });
-  assert.match(reviewedInput, /Host observations:[\s\S]*07YYB4H7fU/);
-  assert.equal(verdict.verdict, "revise");
-  assert.deepEqual(verdict.feedback, ["Include https://t.co/07YYB4H7fU"]);
+  assert.equal(probe.ok, true);
+  assert.equal(probe.profile, "no-init");
+  assert.deepEqual(probe.initArgs, []);
+  assert.deepEqual(probe.securityArgs, ["--security-opt", "no-new-privileges"]);
+  assert.equal(calls.length, 2);
+
+  const cmd = openClawCommand({
+    executable: "openclaw",
+    args: ["agent"],
+    sandbox: { image: "ev-openclaw", mountRoot: "/tmp/ws" },
+    workspacePath: "/tmp/ws",
+    sessionDir: "/tmp/sess",
+    homeDir: "/tmp/home",
+    runId: "run-123456789012",
+    taskId: "task-1",
+    cli: "docker",
+    initArgs: probe.initArgs,
+    securityArgs: probe.securityArgs,
+  });
+  assert.ok(!cmd.args.includes("--init"));
+  assert.ok(cmd.args.includes("no-new-privileges"));
+  assert.ok(cmd.args.includes("ALL"));
+
+  const broken = await probeContainerRuntime("docker", "broken-image", {
+    runner: async () => ({ ok: false, stderr: "permission denied connecting to docker daemon" }),
+  });
+  assert.equal(broken.ok, false);
+  assert.match(broken.error, /permission denied/i);
 });
 
 test("local project evidence reaches review with verified excerpts and bounded audit values", async () => {

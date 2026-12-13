@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'" />
+  <title>KenWise Quick Capture</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: rgba(15, 19, 28, 0.96);
+      --border: rgba(255, 255, 255, 0.14);
+      --ink: #eef2f8;
+      --ink2: #9ba7bc;
+      --accent: #5cb8ff;
+      --accent-soft: rgba(92, 184, 255, 0.15);
+      --ok: #3cd48f;
+      --err: #f26d6d;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      color: var(--ink);
+      overflow: hidden;
+    }
+    .box {
+      margin: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.58);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      -webkit-app-region: drag;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      -webkit-app-region: no-drag;
+    }
+    .mark {
+      width: 22px;
+      height: 22px;
+      flex-shrink: 0;
+      stroke: var(--accent);
+      fill: none;
+      stroke-width: 1.9;
+    }
+    .mark .pupil { fill: var(--accent); stroke: none; }
+    input {
+      flex: 1;
+      border: 0;
+      background: transparent;
+      color: var(--ink);
+      font-size: 16px;
+      outline: none;
+      padding: 4px 0;
+    }
+    input::placeholder { color: var(--ink2); }
+    .modes {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      -webkit-app-region: no-drag;
+    }
+    .chips { display: flex; gap: 6px; }
+    .chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--ink2);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .chip[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--ink);
+    }
+    .hint { font-size: 11.5px; color: var(--ink2); }
+    .hint.ok { color: var(--ok); }
+    .hint.err { color: var(--err); }
+    .send {
+      padding: 6px 14px;
+      border-radius: 10px;
+      border: 0;
+      background: var(--accent);
+      color: #07131e;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .send:disabled { opacity: 0.5; cursor: default; }
+  </style>
+</head>
+<body>
+  <form id="qc-form" class="box">
+    <div class="row">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.5" />
+        <circle class="pupil" cx="14.6" cy="9.4" r="2.3" />
+      </svg>
+      <input id="qc-input" type="text" placeholder="Ask KenWise, remember a fact, or delegate a task…" autocomplete="off" autofocus />
+      <button id="qc-send" class="send" type="submit">Send</button>
+    </div>
+    <div class="modes">
+      <div class="chips" role="group" aria-label="Capture mode">
+        <button type="button" class="chip" data-prefix="" aria-pressed="true">Message</button>
+        <button type="button" class="chip" data-prefix="Remember: " aria-pressed="false">Remember</button>
+        <button type="button" class="chip" data-prefix="Task: " aria-pressed="false">Delegate Task</button>
+      </div>
+      <span id="qc-status" class="hint">Enter to send · Esc to close</span>
+    </div>
+  </form>
+  <script>
+    const input = document.getElementById("qc-input");
+    const status = document.getElementById("qc-status");
+    const sendBtn = document.getElementById("qc-send");
+    let prefix = "";
+
+    for (const btn of document.querySelectorAll("[data-prefix]")) {
+      btn.addEventListener("click", () => {
+        prefix = btn.dataset.prefix || "";
+        for (const other of document.querySelectorAll("[data-prefix]")) {
+          other.setAttribute("aria-pressed", String(other === btn));
+        }
+        input.focus();
+      });
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void window.kenwiseDesktop?.closeQuickCapture?.();
+      }
+    });
+
+    document.getElementById("qc-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const raw = input.value.trim();
+      if (!raw) return;
+      const text = prefix && !raw.toLowerCase().startsWith(prefix.toLowerCase()) ? `${prefix}${raw}` : raw;
+      sendBtn.disabled = true;
+      status.textContent = "Sending to KenWise…";
+      status.className = "hint";
+      try {
+        const res = await window.kenwiseDesktop?.submitQuickCapture?.({ text });
+        if (res && res.ok === false) throw new Error(res.error || "Send failed");
+        input.value = "";
+        status.textContent = "Sent!";
+        status.className = "hint ok";
+        setTimeout(() => void window.kenwiseDesktop?.closeQuickCapture?.(), 180);
+      } catch (err) {
+        status.textContent = err.message || "Failed to send";
+        status.className = "hint err";
+        sendBtn.disabled = false;
+      }
+    });
+
+    window.addEventListener("focus", () => {
+      sendBtn.disabled = false;
+      input.focus();
+    });
+  </script>
+</body>
+</html>

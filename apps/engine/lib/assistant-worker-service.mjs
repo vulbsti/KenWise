@@ -18,6 +18,7 @@ import { emptyUsage, exceededBudget, mergeUsage } from "./worker-usage.mjs";
 import { StepMaker } from "./live-steps.mjs";
 
 const ROUNDS_BEFORE_ASKING = 8;
+const REVIEW_TIER_MAX_REVISIONS = Object.freeze({ none: 0, light: 2, deep: 4 });
 const RESTARTS_BEFORE_ASKING = 3;
 const TRANSIENT_WORKER_CODES = new Set(["PI_PROCESS_EXIT", "PI_PROCESS_START", "PI_EMPTY_RESULT", "PI_STALLED"]);
 const PRIORITY = Object.freeze({ continuing: 0, interactive: 1, background: 2 });
@@ -148,8 +149,8 @@ export class AssistantWorkerService {
     maxConcurrentWorkers = Number(process.env.EV_MAX_WORKERS ?? 3),
     onTaskSettled = null,
     executable = process.env.EV_PI_EXECUTABLE ?? "pi",
-    provider = process.env.EV_WORKER_PROVIDER ?? "opencode-go",
-    model = process.env.EV_WORKER_MODEL ?? "deepseek-v4.1-flash",
+    provider = process.env.EV_WORKER_PROVIDER ?? null,
+    model = process.env.EV_WORKER_MODEL ?? null,
     expectedVersion = process.env.EV_PI_VERSION ?? "0.84.4",
     stallMs = Number(process.env.EV_WORKER_STALL_MS ?? 600_000),
     settlementDelayMs = Number(process.env.EV_WORKER_SETTLEMENT_DELAY_MS ?? 0),
@@ -415,7 +416,7 @@ export class AssistantWorkerService {
     }
     for (const run of this.supervisor.liveRuns()) {
       await stopLeftoverRun(run).catch(() => {});
-      this.supervisor.endRun(run.runId, "EV restarted");
+      this.supervisor.endRun(run.runId, "KenWise restarted");
     }
     const recovery = await this.supervisor.recover();
     for (const taskId of recovery.recoveredTaskIds) this.dispatch(taskId);
@@ -854,7 +855,22 @@ export class AssistantWorkerService {
     finally { active.controller = null; }
   }
 
-  async _review(active, task, { request, brief, report, workspacePath, hostNotes = [], sessionEvents = [] }) {
+  _resolveReviewTier(task, report = null) {
+    const explicit = task?.input?.metadata?.reviewTier;
+    if (explicit === "none" || explicit === "light" || explicit === "deep") {
+      return { tier: explicit, explicit: true };
+    }
+    const meta = task?.input?.metadata ?? {};
+    const hasDeliverables = Boolean(report?.deliverables?.length || task?.input?.artifact);
+    const hasQualityBar = Boolean(meta.qualityBar?.length || meta.successCriteria?.length);
+    const longOutput = String(report?.answer ?? "").length > 6_000;
+    if (hasDeliverables || hasQualityBar || longOutput) {
+      return { tier: "deep", explicit: false };
+    }
+    return { tier: "light", explicit: false };
+  }
+
+  async _review(active, task, { request, brief, report, workspacePath, hostNotes = [], sessionEvents = [], tier = "light" }) {
     const round = active.round;
     await this.supervisor.beginVerification({ taskId: task.taskId, runId: active.runId, fencingToken: active.lease.fencingToken, round });
     if (active.isGeneral) await this._phase(active, round > 1 ? `Checking the revised result (round ${round})` : "Checking the result against the brief");
@@ -862,12 +878,12 @@ export class AssistantWorkerService {
     for (let attempt = 0; ; attempt++) {
       try {
         review = await this.reviewer({
-          taskId: task.taskId, request, brief, report, round, previousReviews: active.reviews, hostNotes, personal: task.input.metadata?.reviewerMemory ?? "",
+          taskId: task.taskId, request, brief, report, round, tier, previousReviews: active.reviews, hostNotes, personal: task.input.metadata?.reviewerMemory ?? "",
           ...(this.models ? { spec: this.models.forReview(task, active.adapter?.model) } : {}),
           delivered: task.result?.report?.answer ?? task.result?.text ?? null,
           localRoots: this._reviewRoots(task, workspacePath), sessionEvents, workspacePath
         });
-        review = { ...normalizeReviewShape(review), round };
+        review = { ...normalizeReviewShape(review), round, tier };
         break;
       } catch (error) {
         if (active.stopRequested || active.shutdownRequested) throw codedError("STALE_FENCING_TOKEN", "Task was stopped");
@@ -877,7 +893,7 @@ export class AssistantWorkerService {
           continue;
         }
         if (attempt >= this.reviewHoldMs.length) {
-          throw codedError("QUALITY_REVIEW_UNAVAILABLE", "The agent finished, but EV's quality check could not run, so the result was held back instead of delivered unchecked.", { heldAnswer: String(report.answer ?? "").slice(0, 6_000), cause: error.message });
+          throw codedError("QUALITY_REVIEW_UNAVAILABLE", "The agent finished, but KenWise's quality check could not run, so the result was held back instead of delivered unchecked.", { heldAnswer: String(report.answer ?? "").slice(0, 6_000), cause: error.message });
         }
         await this._phase(active, "The quality check is unavailable; holding the result and trying again");
         active.controller = new AbortController();
@@ -887,7 +903,7 @@ export class AssistantWorkerService {
       }
     }
     active.reviews.push(review);
-    await this._progress(active, { round, verdict: review.verdict, intentMatch: review.intentMatch ?? null, summary: review.summary, missing: review.missing, feedback: review.feedback, progress: review.progress ?? null, askPerson: review.askPerson || null, unavailable: Boolean(review.unavailable) }, "review");
+    await this._progress(active, { round, tier, verdict: review.verdict, intentMatch: review.intentMatch ?? null, summary: review.summary, missing: review.missing, feedback: review.feedback, progress: review.progress ?? null, askPerson: review.askPerson || null, unavailable: Boolean(review.unavailable) }, "review");
     if (!review.unavailable) this._steps(active, [{ kind: "reviewed", label: review.verdict === "accept" ? "The review accepted it" : `The review sent it back${review.summary ? `: ${review.summary}` : ""}`.slice(0, 300), round, accepted: review.verdict === "accept" }]);
     const sharedPath = this._sharedPath(task);
     if (sharedPath) await writeSharedFiles(sharedPath, { "REVIEW.md": renderReviews(active.reviews) }).catch(() => {});
@@ -938,13 +954,13 @@ export class AssistantWorkerService {
       if (review.pass && contents) break;
       if (active.round >= active.maxRounds || active.stopRequested || active.shutdownRequested) {
         if (!contents) throw codedError("DELIVERABLE_MISSING", "The worker did not produce its deliverable");
-        if (!review.pass) throw codedError("QUALITY_NOT_REACHED", `EV's review did not accept the result: ${review.summary || review.missing.join("; ")}`.slice(0, 500));
+        if (!review.pass) throw codedError("QUALITY_NOT_REACHED", `KenWise's review did not accept the result: ${review.summary || review.missing.join("; ")}`.slice(0, 500));
         break;
       }
       await this._sendBack(active, task);
       result = await this._runWorkerWithRetry(active, [
         task.input.prompt,
-        `EV reviewed your deliverable ${task.input.artifact.sourcePath} and it is not ready yet (round ${active.round - 1} of ${active.maxRounds}). REVIEW.md in your workspace has the details.`,
+        `KenWise reviewed your deliverable ${task.input.artifact.sourcePath} and it is not ready yet (round ${active.round - 1} of ${active.maxRounds}). REVIEW.md in your workspace has the details.`,
         review.missing.length ? `Missing:\n${review.missing.map((item) => `- ${item}`).join("\n")}` : "",
         review.feedback.length ? `What to change:\n${review.feedback.map((item) => `- ${item}`).join("\n")}` : "",
         "Revise the deliverable in place, keep what is already good, and check the finished file again."
@@ -1014,7 +1030,7 @@ export class AssistantWorkerService {
       if (!report) {
         if (formatFixUsed || stopReason || active.stopRequested || active.shutdownRequested) break;
         formatFixUsed = true;
-        const repaired = await this._runWorker(active, revisionPrompt({ request, brief: active.brief, formatOnly: true, round: active.round, sharedPath }), { reuseCompleted: false, phase: "Restating its result in the form EV reads" });
+        const repaired = await this._runWorker(active, revisionPrompt({ request, brief: active.brief, formatOnly: true, round: active.round, sharedPath }), { reuseCompleted: false, phase: "Restating its result in the form KenWise reads" });
         if (active.shutdownRequested || active.stopRequested) throw codedError("STALE_FENCING_TOKEN", "Task was stopped");
         if (repaired.status === "budget_exceeded") stopReason = "budget";
         else if (repaired.status !== "completed") break;
@@ -1023,10 +1039,11 @@ export class AssistantWorkerService {
       }
       const deliverables = await this._inspectDeliverables(report, workspacePath);
       const hostNotes = [...report.verification.issues, ...deliverables.filter((item) => !item.verified).map((item) => `Declared deliverable ${item.path}: ${item.reason}.`)];
+      const { tier: reviewTier, explicit: explicitTier } = this._resolveReviewTier(task, report);
       let review = null;
-      if (report.outcome !== "blocked") {
+      if (report.outcome !== "blocked" && reviewTier !== "none") {
         review = await this._review(active, task, {
-          request, brief: active.brief, report, workspacePath, hostNotes,
+          request, brief: active.brief, report, workspacePath, hostNotes, tier: reviewTier,
           sessionEvents: this._transcriptEvents(task.taskId)
         });
       }
@@ -1034,8 +1051,15 @@ export class AssistantWorkerService {
       const unresolved = [...new Set([...(review ? (review.pass ? [] : [...review.missing, ...review.feedback]) : report.verification.issues), ...missingFiles])];
       report.verification = {
         ...report.verification, deliverables, hostNotes,
-        qualityGate: review ?? { pass: !hostNotes.length, skipped: true, issues: hostNotes, caveats: [], summary: "Blocked results are delivered as reported." },
-        reviews: active.reviews.map(({ round, verdict, intentMatch, summary, missing, feedback, unavailable }) => ({ round, verdict, intentMatch: intentMatch ?? null, summary, missing, feedback, unavailable: Boolean(unavailable) })),
+        qualityGate: review ?? {
+          pass: !hostNotes.length,
+          skipped: true,
+          tier: reviewTier,
+          issues: hostNotes,
+          caveats: [],
+          summary: report.outcome === "blocked" ? "Blocked results are delivered as reported." : "Fast-path task delivered without review."
+        },
+        reviews: active.reviews.map(({ round, tier, verdict, intentMatch, summary, missing, feedback, unavailable }) => ({ round, tier: tier ?? reviewTier, verdict, intentMatch: intentMatch ?? null, summary, missing, feedback, unavailable: Boolean(unavailable) })),
         repairCount: active.round - 1
       };
       best = { result, report, issues: unresolved };
@@ -1048,7 +1072,7 @@ export class AssistantWorkerService {
         break;
       }
       if (active.stopRequested || active.shutdownRequested) throw codedError("STALE_FENCING_TOKEN", "Task was stopped");
-      const question = this._stuckQuestion(active, review, unresolved);
+      const question = this._stuckQuestion(active, review, unresolved, { tier: reviewTier, explicit: explicitTier });
       if (question) throw codedError("NEEDS_INPUT", question, { question, answerSoFar: report.answer });
       await this._sendBack(active, task);
       const revised = await this._runWorker(active, revisionPrompt({ request, brief: active.brief, review: review ?? { missing: hostNotes }, round: active.round - 1, sharedPath }), { reuseCompleted: false, phase: "Revising its work from the review" });
@@ -1062,7 +1086,7 @@ export class AssistantWorkerService {
     }
     if (!best) throw codedError("TASK_REPORT_INVALID", "The worker could not produce a usable task report after one correction.");
     const { report } = best;
-    if (stopReason === "budget") best.issues.push("EV stopped this task because it reached its budget.");
+    if (stopReason === "budget") best.issues.push("KenWise stopped this task because it reached its budget.");
     if (best.issues.length && report.outcome === "completed") report.outcome = "partial";
     report.verification.unresolvedIssues = best.issues;
     report.verification.stopReason = best.issues.length ? stopReason ?? "unfinished" : null;
@@ -1070,14 +1094,17 @@ export class AssistantWorkerService {
     return best;
   }
 
-  _stuckQuestion(active, review, unresolved) {
+  _stuckQuestion(active, review, unresolved, { tier = "light", explicit = false } = {}) {
     if (review?.askPerson) return review.askPerson;
     const since = active.reviews.slice(active.askedAt.reviews);
     const key = JSON.stringify(unresolved);
     const unchanged = active.lastUnresolved === key;
     active.lastUnresolved = key;
     const stalled = unchanged || (since.length >= 2 && since.slice(-2).every((item) => item.progress === "stalled"));
-    if (!stalled && active.round - active.askedAt.round < ROUNDS_BEFORE_ASKING) return null;
+    const maxRevisions = tier === "light"
+      ? REVIEW_TIER_MAX_REVISIONS.light
+      : explicit ? REVIEW_TIER_MAX_REVISIONS.deep : ROUNDS_BEFORE_ASKING;
+    if (!stalled && active.round - active.askedAt.round < maxRevisions) return null;
     const open = unresolved.slice(0, 3).join("; ").slice(0, 400);
     return `I've gone back and forth with the agent and it isn't getting closer on: ${open}. Should I deliver it without those, or is there something that would help?`;
   }

@@ -7,3 +7,4 @@ data/
 *.webm
 node_modules/
 dist/
+apps/desktop/renderer-dist/

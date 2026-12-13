@@ -284,3 +284,44 @@ test("an agent that keeps dying is restarted in its session a few times, then th
     assert.equal(final.status, "completed"); assert.match(prompts.at(-1), /Answer to your question[\s\S]*Try again/);
   } finally { await service.shutdown(); await f.close(); }
 });
+
+test("risk-tiered review skips reviewer on tier=none (0ms overhead) and caps light tier at 2 revision rounds", async () => {
+  const f = await fixture();
+  let reviewCalls = 0;
+  const service = new AssistantWorkerService({
+    ...f.options,
+    reviewer: async ({ round, tier }) => {
+      reviewCalls++;
+      return { verdict: "revise", missing: [`gap ${round}`], feedback: [`fix ${round}`], summary: `tier=${tier} r=${round}`, progress: "improving" };
+    },
+    adapterFactory: async () => ({
+      async start() { return { completion: Promise.resolve({ status: "completed", text: report("Quick answer") }) }; },
+      async stop() {}
+    })
+  });
+  try {
+    await service.submitTask({
+      taskId: "fast-none",
+      capability: "openclaw-general-v1",
+      context: "# Lookup",
+      prompt: "lookup",
+      metadata: { briefed: true, sourceRequest: "Quick lookup", conversationId: "test", reviewTier: "none" }
+    });
+    const fast = await service.waitForTask("fast-none");
+    assert.equal(fast.status, "completed");
+    assert.equal(reviewCalls, 0);
+    assert.equal(fast.result.report.verification.qualityGate.tier, "none");
+
+    await service.submitTask({
+      taskId: "light-cap",
+      capability: "openclaw-general-v1",
+      context: "# Normal task",
+      prompt: "draft",
+      metadata: { briefed: true, sourceRequest: "Short draft", conversationId: "test", reviewTier: "light" }
+    });
+    const light = await service.waitForTask("light-cap");
+    assert.equal(light.status, "waiting");
+    // 1 initial review pass + max 2 revision rounds = 3 total reviews before escalating.
+    assert.equal(reviewCalls, 3);
+  } finally { await service.shutdown(); await f.close(); }
+});

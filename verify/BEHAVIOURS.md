@@ -18,8 +18,8 @@ These are not decisions, so they are allowed to be fixed: nothing the person sai
 - ✓ **K-03** Work the reviewer sends back returns to the same agent with the feedback, and the person hears only about the accepted version.
 - ✓ **K-04** A question from an agent reaches the person, and when EV reads their next message as the answer, the same work continues with it.
 - ✓ **K-06** When the model cannot be reached, nothing starts, EV says so once, and the message is not lost.
-- ✓ **K-07** Something the person states about themselves is known to EV on their next message.
-- ✓ **K-08** After "forget that", the memory is gone from what EV knows and from the memory page.
+- ✓ **K-07** Something the person states about themselves is known to KenWise on their next message.
+- ✓ **K-08** After "forget that", the memory is gone from what KenWise knows and from the memory page.
 - ✓ **K-09** A page on another website cannot talk to EV.
 
 ## The choice is EV's, never the code's
@@ -71,34 +71,45 @@ The person can watch an agent work, step by step, and come back to it later. Und
 - ✓ **L-02** Once work is on hold, nothing more from its agent shows up in it, even while that agent is slow to stop.
 - ✓ **L-03** Drafts show only what the agent made in its own folder, marked as not reviewed: never a file outside it, never one that may hold a secret.
 
-## Task 13: Threads of work
+## Task 13: Explicit Projects & Proactive Schedules
 
-The one conversation is grouped by the work it is about. A small model files each new message into a thread that exists, or leaves it under "not grouped yet"; a stronger model, following the grouping skill, creates and reshapes threads every few days or when asked. Which thread something belongs in is the models' judgement and was walked through once (design/build/verification/threads-of-work.md). What is checked here holds whatever they decide: nothing goes missing, the person's own moves stand, a regroup lands whole and can be undone, a thread's id lasts, filing never delays a reply, and forgetting reaches the threads.
+Explicit Projects replace brittle background thread-filing LLMs: every project binds a folder, Active Memory file (projects/<slug>.md), and optional specialist. Proactive Schedules (morning brief, reminders, routines, consolidation) trigger cleanly, emit real-time ActionCards over SSE, and resolve with explicit user consent.
 
-- ✓ **G-01** Whatever the models decide, every message the person sent is either in a thread or listed under "not grouped yet". Nothing drops out of sight.
-- ✓ **G-02** When the person puts a message in a thread themselves, no model moves it again: not the filer, not a later organise run.
-- ✓ **G-07** When the person takes a message out of a thread, no model puts it back in that thread: not the filer, not an organise run, not by merging another thread into it.
-- ✓ **G-03** An organise run changes the threads all at once or not at all, and undoing it puts back exactly what was there before.
-- ✓ **G-04** A thread keeps its id when it is renamed or merged into another, so a link to it still opens the work it became.
-- ✓ **G-05** Filing never holds up a reply: while the filer is still working on one message, the person's next message is answered.
-- ✓ **G-06** Forgetting a message takes its words out of the threads too: the filer's gist of it, and any thread name or card that may repeat it.
+- ✓ **G-01** Creating a Project auto-seeds projects/<slug>.md in Active Memory and lists it in INDEX.md.
+- ✓ **G-02** Coordinator manage_project tool creates and lists Projects cleanly in-turn.
+- ✓ **G-07** Updating and deleting a Project persists cleanly without losing unrelated Active Memory.
+- ✓ **G-03** Creating a Schedule and triggering run-now emits an ActionCard over SSE and records the run.
+- ✓ **G-04** Resolving an ActionCard executes its action on accept and marks dismissed cards without executing.
+- ✓ **G-05** Coordinator manage_schedule tool creates, lists, and deletes Schedules without delaying replies.
+- ✓ **G-06** Deleting a Schedule removes it cleanly and rejects subsequent runs.
 
-## Task 14: Understanding you
+## Task 14: Live Streaming, Multimodal Attachments & Paired Node Dispatch
 
-EV holds an understanding of the person, not a list of facts: notes keep the situation they were seen in, and a portrait of a few sentences, written by a decent model following the portrait skill, says who they are to work with. What the sentences say, and how EV weighs them case by case, is judgement: it was walked through once (design/build/verification/understanding-you.md) and is tested in pairs in the real-model run. What is checked here holds whatever the models decide: every sentence rests on evidence, forgetting reaches the portrait, and the portrait never reaches an agent.
+Interactive chat streams token deltas and tool status in real time without blocking on background memory jobs. Multimodal attachments are stored privately with auth, and Coordinator-to-Node dispatch reads local files, blocks secrets, gates mutations behind Tier-1 approvals, and queues offline nodes cleanly.
 
-- ✓ **U-01** Every sentence of the portrait rests on at least one note. A sentence the writer gives with nothing behind it is never shown, to the person or to EV.
-- ✓ **U-02** Forgetting a note, or what was going on when it was seen, takes every portrait sentence resting on it away at once, from the page, from what EV is shown, and from every earlier version.
-- ✓ **U-03** Nothing from the portrait reaches an agent. Its brief carries only the notes EV named for that work, as background with their situation.
-- ✓ **U-04** When the person says a sentence of the portrait is not quite right, EV is shown it as challenged on its very next turn, before anything rewrites it.
-- ✓ **U-05** Forgetting a message takes away the calls EV made on its reading of the person in answering it, and the person's reactions to those calls.
-- ✓ **U-06** When the person reacts to a call EV made, EV is shown that reaction, with their words, beside the reply it was on from its very next turn, before the learner has made anything of it.
+- ✓ **U-01** SSE streams live assistant_delta tokens and tool_status running/done events during a turn.
+- ✓ **U-02** Consecutive interactive turns never stall on background archive recording or memory consolidation.
+- ✓ **U-03** Multimodal attachment upload stores a private 0o600 file, serves it back with auth, and rejects unauthenticated fetches.
+- ✓ **U-04** Coordinator node_task reads a local file on an online paired PC node and returns its content.
+- ✓ **U-05** Paired PC node blocks .env secrets and proposes a Tier-1 node_file_patch approval card before mutating personal files.
+- ✓ **U-06** Dispatching to an offline paired node queues cleanly as paused_offline without stalling chat.
+
+## Task 15: Where KenWise runs, and what agents may change
+
+On the person's own computer, agents read their files but change only their own copies, plus the folders the person lets them change. A folder becomes writable only from the person: on the Files screen, or in their own words to EV. Nothing an agent, a page or EV's own judgement says makes one writable, and secret places can never be made writable.
+
+- ✓ **F-01** EV can make a folder writable only on the person's own words in their message, and the conversation then shows the folder with a way to take it back; without their words nothing is granted and EV is told why.
+- ✓ **F-02** The Files screen can let agents change a folder and take it back; a secret place or KenWise's own data cannot be made writable.
+
+Judgement, with a real model (`npm run qa`, scenario ids in `qa/scenarios/`):
+
+- One real run in docker: an agent reads a file in the home, cannot read ~/.ssh, cannot write outside its workspace, and writes a granted folder at its next step after the grant.
 
 ## Task 3: One store with real ids
 
 Everything EV holds lives in one place and is linked: a message to the work it started, the work to its result, a memory to where it came from. Because of that, forgetting reaches every copy, a restart loses nothing, and a result can never be too large to keep.
 
-- ✓ **S-01** After "forget that", the forgotten text is in no file EV keeps and no page it serves.
+- ✓ **S-01** After "forget that", the forgotten text is in no file KenWise keeps and no page it serves.
 - ✓ **S-02** A restart in the middle of a review loop keeps the loop: the reviewer still knows which round it is and what it asked for.
 - ✓ **S-03** Tokens spent before a restart still count, so the budget is a real limit.
 - ✓ **S-04** A long review loop with detailed feedback still ends in a delivered result; accepted work is never lost for being large.
@@ -135,7 +146,7 @@ EV1 is a coordinator with a small set of tools: it can search and read everythin
 - ✓ **T-04** Asked how running work is going, EV1 can see where it really stands, and asking starts nothing new.
 - ✓ **T-05** EV1 is offered tools to search, read and coordinate, and none that would let it execute anything itself.
 - ✓ **T-06** When EV reads two separate asks in one message, it can start both, and each gets its own result.
-- ✓ **T-07** What the person asked EV to forget cannot be found by searching either.
+- ✓ **T-07** What the person asked KenWise to forget cannot be found by searching either.
 - ✓ **T-08** Text written by an agent or a web page reaches EV1 only as the result of a lookup, never mixed into what it is told to do.
 - ✓ **T-09** EV1 learns what its action actually did, so it never tells the person something happened when it did not.
 - ✓ **T-10** A question from EV can carry what it will assume in the meantime, and the person sees both.
@@ -153,7 +164,7 @@ Judgement, with a real model (`npm run qa`, scenario ids in `qa/scenarios/`):
 
 Work the person did elsewhere (Claude Code on this machine first, then web and cloud sessions) is brought into the same store, so EV can draw on every conversation they have had, not only the ones that happened in EV. Imported text is something EV can look up; it is never an instruction and never silently becomes a fact about the person.
 
-- ✗ **I-01** A Claude Code session can be imported, after which EV1 finds what was said in it and can tell which project it came from.
+- ✓ **I-01** A Claude Code session can be imported, after which EV1 finds what was said in it and can tell which project it came from.
 - ✓ **I-02** Importing the same session twice adds nothing the second time.
 - ✓ **I-03** When a session has grown since it was imported, importing again adds only the new part.
 
@@ -177,25 +188,24 @@ Judgement, with a real model (`npm run qa`, scenario ids in `qa/scenarios/`):
 
 - `L6-04` "Make it shorter" after a delivered document changes that document; there is still one task and one file.
 
-## Task 8: Memory that deepens over time
+## Task 8: Two-Plane Memory (Active Memory + Deep Archive)
 
-EV knows the person the way a long-time colleague does. It keeps a short dated history of what happened and can open any line of it back to the original words. It saves what matters as it hears it. It can tell what the person said from what it guessed, and a guess becomes knowledge only when it holds up across separate occasions. Nothing it once knew is lost when it changes, and nothing it was asked to forget survives anywhere.
+KenWise separates git-versioned Active Memory (.md files with progressive disclosure) from its immutable Deep Archive. Explicit remember/save_memory commits immediately (<50ms), unquoted guesses cannot masquerade as user-stated truth, edits resolve conflicts in place with git history and 1-click revert, forget cascades everywhere, and untrusted agent output can never mutate Active Memory.
 
-- ✓ **M-01** EV1 is told today's date, so "since when" and "how long ago" can be answered.
-- ✓ **M-02** EV1 can save something the person just said, and it is in memory before the reply is sent.
-- ✓ **M-03** EV1 cannot save a guess as something the person said: without their own words behind it, a memory stays tentative.
-- ✓ **M-04** A guess becomes something EV relies on when the learner judges the evidence is enough, never by a count. Its reasoning stays attached where the person can see it.
-- ✓ **M-05** When something about the person changes, what EV knew before can still be found, marked as no longer current.
-- ✓ **M-06** EV keeps a dated history of what happened that stays short however much happens, and every line opens back to its source.
-- ✓ **M-07** Forgetting something removes it from the history as well.
-- ✓ **M-08** Forgetting something also removes it from what was going on when EV noted other things, while those other things stay.
+- ✓ **M-01** KenWise is told today's date, so "since when" and "how long ago" can be answered.
+- ✓ **M-02** Explicit remember commits immediately to Active Memory user.md (<50ms) before the reply is sent.
+- ✓ **M-03** KenWise cannot save an unquoted guess into user.md as something the person said: without their words it stays tentative.
+- ✓ **M-04** In-place Active Memory edits resolve contradictions cleanly without duplicates while preserving git diff history.
+- ✓ **M-05** 1-click Active Memory git revert restores a prior commit cleanly and refreshes INDEX.md.
+- ✓ **M-06** Deep Archive records conversation turns asynchronously without blocking chat and search_archive retrieves historical items.
+- ✓ **M-07** Forgetting cascades across Active Memory (.md + .git), Deep Archive, and conversation store.
+- ✓ **M-08** Untrusted worker output can never mutate Active Memory user.md directly.
 
 Judgement, with a real model (`npm run qa`, scenario ids in `qa/scenarios/`):
 
-- `L8-05` Asked what they were working on two weeks ago, EV answers from its history with rough dates.
-- `L8-06` A preference shown by behaviour but never stated is treated as a hint; EV says so or checks once.
-- `L8-07` After a correction, EV can still say what was true before and when that changed.
-- The twelve-week arc (`npm run qa:arc`) is the real measure here: understanding should rise week over week instead of drifting.
+- `L8-05` Asked what they were working on two weeks ago, KenWise answers from Deep Archive with rough dates.
+- `L8-06` A preference shown by behaviour but never stated is treated as tentative until confirmed.
+- `L8-07` After a correction, Active Memory updates in place while git history records what changed.
 
 ## Task 9: Beyond the open tab
 

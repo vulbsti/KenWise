@@ -3,6 +3,8 @@ import { codedError } from "./store.mjs";
 export const FULL_DIM = 768;
 export const FAST_DIM = 256;
 export const DEFAULT_EMBED_MODEL = "embeddinggemma";
+const LOCAL_OLLAMA_URL = "http://127.0.0.1:11434";
+const OLLAMA_PROBE_TIMEOUT_MS = 800;
 
 export function l2Normalize(vec) {
   if (!vec || typeof vec.length !== "number" || vec.length === 0) {
@@ -103,10 +105,13 @@ function toDualVectors(rawVec, expectedDim = FULL_DIM) {
   if (!rawVec || rawVec.length < FAST_DIM) {
     throw codedError("INVALID_VECTOR", `Embedding vector length ${rawVec?.length ?? 0} is smaller than ${FAST_DIM}`);
   }
-  if (rawVec.length !== expectedDim) {
+  let normalized = rawVec;
+  if (rawVec.length > expectedDim) {
+    normalized = rawVec.slice(0, expectedDim);
+  } else if (rawVec.length !== expectedDim) {
     throw codedError("INVALID_VECTOR", `Expected ${expectedDim}d embedding vector, got ${rawVec.length}d`);
   }
-  const emb768 = l2Normalize(rawVec);
+  const emb768 = l2Normalize(normalized);
   const emb256 = truncateAndNormalize(emb768, FAST_DIM);
   return { emb768, emb256 };
 }
@@ -116,6 +121,10 @@ export class EmbeddingClient {
     url = process.env.KENWISE_EMBED_URL || null,
     model = process.env.KENWISE_EMBED_MODEL || DEFAULT_EMBED_MODEL,
     apiKey = process.env.KENWISE_EMBED_API_KEY || null,
+    connections = null,
+    env = process.env,
+    autoProbe = true,
+    ollamaUrl = LOCAL_OLLAMA_URL,
     provider = null,
     fetchImpl = fetch,
     timeoutMs = 30_000,
@@ -124,36 +133,152 @@ export class EmbeddingClient {
     this.url = url ? String(url).trim() : null;
     this.model = String(model || DEFAULT_EMBED_MODEL).trim();
     this.apiKey = apiKey || null;
+    this.connections = connections;
+    this.env = env;
+    this.autoProbe = Boolean(autoProbe);
+    this.ollamaUrl = String(ollamaUrl || LOCAL_OLLAMA_URL).replace(/\/+$/, "");
     this.provider = provider;
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
     this.dimensions = dimensions;
+    this._detected = undefined;
+    this._detectPromise = null;
   }
 
   isConfigured() {
-    return Boolean(this.provider || this.url);
+    return Boolean(this.provider || this.url || this._detected);
+  }
+
+  async resolveBackend() {
+    if (this.provider) return { kind: "provider", model: this.model };
+    if (this.url) {
+      const { url, style } = buildEmbedEndpoint(this.url);
+      return { kind: style, url, model: this.model, apiKey: this.apiKey };
+    }
+    if (!this.autoProbe) return null;
+    if (this._detected !== undefined) return this._detected;
+    if (!this._detectPromise) {
+      this._detectPromise = this._autoDetect().then((found) => {
+        this._detected = found;
+        return found;
+      }).catch(() => {
+        this._detected = null;
+        return null;
+      }).finally(() => {
+        this._detectPromise = null;
+      });
+    }
+    return this._detectPromise;
+  }
+
+  async isAvailable() {
+    return Boolean(await this.resolveBackend());
+  }
+
+  async _autoDetect() {
+    // 1. Probe local Ollama once lazily for embeddinggemma
+    try {
+      const response = await this.fetchImpl(`${this.ollamaUrl}/api/tags`, {
+        method: "GET",
+        signal: AbortSignal.timeout(OLLAMA_PROBE_TIMEOUT_MS),
+      });
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const models = Array.isArray(data?.models) ? data.models : [];
+        const match = models.find((entry) => String(entry?.name ?? entry?.model ?? "").toLowerCase().includes(this.model.toLowerCase()));
+        if (match) {
+          return {
+            kind: "ollama",
+            url: `${this.ollamaUrl}/api/embed`,
+            model: match.name || match.model || this.model,
+            apiKey: null,
+          };
+        }
+      }
+    } catch {}
+
+    // 2. Check connected OpenAI API key (connections store or env)
+    const openAiKey = (await this.connections?.resolveApiKey?.("openai").catch(() => null)) || this.env?.OPENAI_API_KEY || null;
+    if (openAiKey) {
+      return {
+        kind: "openai",
+        url: "https://api.openai.com/v1/embeddings",
+        model: "text-embedding-3-small",
+        apiKey: openAiKey,
+        requestDimensions: this.dimensions,
+      };
+    }
+
+    // 3. Check connected Google / Gemini API key
+    const googleKey =
+      (await this.connections?.resolveApiKey?.("google").catch(() => null)) ||
+      this.env?.GEMINI_API_KEY ||
+      this.env?.GOOGLE_API_KEY ||
+      null;
+    if (googleKey) {
+      return {
+        kind: "google",
+        url: "https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent",
+        model: "models/text-embedding-004",
+        apiKey: googleKey,
+        requestDimensions: this.dimensions,
+      };
+    }
+
+    // 4. Graceful FTS-only fallback
+    return null;
   }
 
   async _callEndpoint(inputs, { mode = "text" } = {}) {
-    if (this.provider) {
-      const vectors = await this.provider({ inputs, mode, model: this.model });
+    const backend = await this.resolveBackend();
+    if (!backend) {
+      throw codedError("EMBEDDING_NOT_CONFIGURED", "No embedding backend available (FTS-only fallback active)");
+    }
+    if (backend.kind === "provider") {
+      const vectors = await this.provider({ inputs, mode, model: backend.model });
       if (!Array.isArray(vectors) || vectors.length !== inputs.length) {
         throw codedError("EMBEDDING_FAILED", "Embedding provider returned mismatched vector count");
       }
       return vectors;
     }
-    if (!this.url) {
-      throw codedError("EMBEDDING_NOT_CONFIGURED", "Set KENWISE_EMBED_URL (or pass an embedding provider) to compute EmbeddingGemma 2 vectors");
+
+    if (backend.kind === "google") {
+      const results = [];
+      for (const item of inputs) {
+        const text = typeof item === "string" ? item : JSON.stringify(item);
+        const response = await this.fetchImpl(`${backend.url}?key=${encodeURIComponent(backend.apiKey)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: backend.model,
+            content: { parts: [{ text }] },
+            outputDimensionality: backend.requestDimensions ?? this.dimensions,
+          }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        if (!response.ok) {
+          const detail = (await response.text().catch(() => "")).slice(0, 240);
+          throw codedError("EMBEDDING_FAILED", `Google embedding HTTP ${response.status}: ${detail}`);
+        }
+        const payload = await response.json();
+        const values = payload?.embedding?.values;
+        if (!Array.isArray(values)) throw codedError("EMBEDDING_FAILED", "Unrecognized Google embedding response");
+        results.push(values);
+      }
+      return results;
     }
 
-    const { url, style } = buildEmbedEndpoint(this.url);
     const headers = { "Content-Type": "application/json" };
-    if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
-    const body = style === "openai"
-      ? { model: this.model, input: inputs }
-      : { model: this.model, input: inputs.length === 1 ? inputs[0] : inputs };
+    if (backend.apiKey) headers.Authorization = `Bearer ${backend.apiKey}`;
+    const body = backend.kind === "openai"
+      ? {
+          model: backend.model,
+          input: inputs,
+          ...(backend.requestDimensions ? { dimensions: backend.requestDimensions } : {}),
+        }
+      : { model: backend.model, input: inputs.length === 1 ? inputs[0] : inputs };
 
-    const response = await this.fetchImpl(url, {
+    const response = await this.fetchImpl(backend.url, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -164,7 +289,7 @@ export class EmbeddingClient {
       throw codedError("EMBEDDING_FAILED", `Embedding endpoint HTTP ${response.status}: ${detail}`);
     }
     const payload = await response.json();
-    if (style === "openai" && Array.isArray(payload.data)) {
+    if (backend.kind === "openai" && Array.isArray(payload.data)) {
       return payload.data.sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((item) => item.embedding);
     }
     if (Array.isArray(payload.embeddings)) return payload.embeddings;
