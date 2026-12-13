@@ -351,6 +351,13 @@ export class OpenClawWorkerAdapter {
         try {
           readNew();
           onUsage?.(structuredClone(live.usage));
+          const parsed = completedResult(live.events, this.model);
+          if (parsed) {
+            finish(parsed);
+            terminate(run);
+            setTimeout(() => terminate(run, "SIGKILL"), 2_000).unref?.();
+            return;
+          }
           const exceeded = exceededBudget(live.usage, budget);
           if (exceeded) {
             run.budgetExceeded = exceeded;
@@ -358,12 +365,7 @@ export class OpenClawWorkerAdapter {
             setTimeout(() => terminate(run, "SIGKILL"), 2_000).unref?.();
             return finish({ status: "budget_exceeded", code: "WORKER_BUDGET_EXCEEDED", message: `The agent reached its ${exceeded} budget and was stopped`, text: live.lastText });
           }
-          const parsed = completedResult(live.events, this.model);
-          if (parsed) {
-            finish(parsed);
-            terminate(run);
-            setTimeout(() => terminate(run, "SIGKILL"), 2_000).unref?.();
-          } else if (Date.now() - live.progressAt > this.stallMs) {
+          if (Date.now() - live.progressAt > this.stallMs) {
             terminate(run);
             setTimeout(() => terminate(run, "SIGKILL"), 2_000).unref?.();
             return finish({ status: "stalled", code: "AGENT_STALLED", message: `The agent showed no progress for ${Math.round(this.stallMs / 1000)} s` });
