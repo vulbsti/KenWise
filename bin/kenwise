@@ -58,7 +58,7 @@ start() {
   local from=$(( $(wc -l <"$LOG_FILE") + 1 ))
   (cd "$KENWISE_HOME" || exit 1; nohup node apps/engine/server.mjs >>"$LOG_FILE" 2>&1 & echo $! >"$PID_FILE")
   for _ in $(seq 1 50); do
-    if tail -n "+$from" "$LOG_FILE" | grep -q "^EV: http"; then
+    if tail -n "+$from" "$LOG_FILE" | grep -Eq "^(KenWise|EV): http"; then
       echo "KenWise is running: $(url)"
       echo "Logs: kenwise logs    Stop: kenwise stop"
       return

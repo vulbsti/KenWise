@@ -735,8 +735,27 @@ const CONTENT_TYPES = {
 
 const HTML_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
+const HEADLESS_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>KenWise Engine</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:520px;padding:32px;border:1px solid #30363d;border-radius:12px;background:#161b22}code{background:#0d1117;padding:2px 6px;border-radius:4px;font-size:.9em}p{color:#8b949e;line-height:1.5}</style>
+</head><body><main><h1>KenWise Engine is running</h1>
+<p>Connect using the KenWise Desktop app, or build the bundled UI with <code>npm --prefix apps/desktop run build</code> and reload.</p>
+<p>Health check: <code>/api/health</code></p></main></body></html>`;
+
 async function serveStatic(response, url) {
   const useDist = existsSync(join(rendererDistRoot, "index.html"));
+  const hasFallback = !useDist && existsSync(join(rendererFallbackRoot, "assistant.html"));
+  if (!useDist && !hasFallback) {
+    if (url.pathname === "/" || !extname(url.pathname)) {
+      response.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": HTML_CSP,
+      });
+      return response.end(HEADLESS_HTML);
+    }
+    return json(response, 404, { error: "Not found" });
+  }
   const root = useDist ? rendererDistRoot : rendererFallbackRoot;
   const defaultEntry = useDist ? "index.html" : "assistant.html";
   const pathname = url.pathname === "/" ? defaultEntry : normalize(url.pathname.slice(1));
