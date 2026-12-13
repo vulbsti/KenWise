@@ -75,12 +75,45 @@ const embeddingClient = new EmbeddingClient({
   connections,
 });
 
+let stopping = false;
+const archiveDir = join(dataRoot, "archive-pg");
 let archivePromise = null;
 let archiveReady = null;
-function ensureArchive() {
+const pendingArchiveOps = [];
+let archiveIdleTimer = null;
+let archiveFlushChain = Promise.resolve();
+const ARCHIVE_IDLE_BOOT_MS = Math.max(0, Number(process.env.KENWISE_ARCHIVE_IDLE_MS ?? 8_000));
+
+async function flushPendingArchive(deepArchive) {
+  if (!pendingArchiveOps.length) return;
+  archiveFlushChain = archiveFlushChain.then(async () => {
+    while (pendingArchiveOps.length) {
+      const op = pendingArchiveOps.shift();
+      try {
+        if (op.type === "event") await deepArchive.appendEvent(op.data);
+        else if (op.type === "item") await deepArchive.indexArchiveItem(op.data);
+      } catch {}
+    }
+  });
+  await archiveFlushChain;
+}
+
+function scheduleArchiveIdleFlush() {
+  if (stopping || archiveReady || archivePromise || !pendingArchiveOps.length) return;
+  clearTimeout(archiveIdleTimer);
+  archiveIdleTimer = setTimeout(() => {
+    archiveIdleTimer = null;
+    if (!stopping && pendingArchiveOps.length) void ensureArchive().catch(() => {});
+  }, ARCHIVE_IDLE_BOOT_MS);
+  archiveIdleTimer.unref?.();
+}
+
+async function ensureArchive() {
+  clearTimeout(archiveIdleTimer);
+  archiveIdleTimer = null;
   if (!archivePromise) {
     archivePromise = DeepArchive.open({
-      dataDir: join(dataRoot, "archive-pg"),
+      dataDir: archiveDir,
       databaseUrl: process.env.DATABASE_URL || null,
       embeddings: embeddingClient,
     }).then((deepArchive) => {
@@ -94,7 +127,36 @@ function ensureArchive() {
       throw error;
     });
   }
-  return archivePromise;
+  const ready = await archivePromise;
+  await flushPendingArchive(ready.deepArchive);
+  return ready;
+}
+
+ensureArchive.isReady = () => Boolean(archiveReady || archivePromise || existsSync(archiveDir) || process.env.DATABASE_URL);
+ensureArchive.purgePending = (queries = []) => {
+  const needles = queries.map((q) => String(q ?? "").trim().toLowerCase()).filter(Boolean);
+  if (!needles.length || !pendingArchiveOps.length) return 0;
+  let removed = 0;
+  for (let i = pendingArchiveOps.length - 1; i >= 0; i--) {
+    const data = pendingArchiveOps[i].data ?? {};
+    const hay = `${data.content ?? ""} ${data.title ?? ""} ${data.preview ?? ""} ${data.body ?? ""}`.toLowerCase();
+    if (needles.some((needle) => hay.includes(needle))) {
+      pendingArchiveOps.splice(i, 1);
+      removed++;
+    }
+  }
+  return removed;
+};
+
+function queueArchiveOp(op) {
+  if (stopping) return;
+  if (pendingArchiveOps.length >= 500) pendingArchiveOps.shift();
+  pendingArchiveOps.push(op);
+  if (archiveReady) {
+    void flushPendingArchive(archiveReady.deepArchive);
+  } else {
+    scheduleArchiveIdleFlush();
+  }
 }
 
 const modelRelay = await new ModelRelay({
@@ -359,9 +421,7 @@ function schedulesSummary() {
 
 function recordArchiveEventAsync({ conversationId, actor, content, metadata = {} }) {
   if (!content) return;
-  void ensureArchive()
-    .then(({ deepArchive }) => deepArchive.appendEvent({ conversationId, actor, content, metadata }))
-    .catch(() => {});
+  queueArchiveOp({ type: "event", data: { conversationId, actor, content, metadata } });
 }
 
 function postTaskUpdate(task) {
@@ -369,16 +429,17 @@ function postTaskUpdate(task) {
   const content = taskUpdate(task);
   const conversationId = task.input?.metadata?.conversationId;
   if (task.input?.capability === "openclaw-general-v1" && task.status === "completed" && task.result?.report?.answer) {
-    void ensureArchive()
-      .then(({ deepArchive }) => deepArchive.indexArchiveItem({
+    queueArchiveOp({
+      type: "item",
+      data: {
         kind: "agent_run",
         title: task.input?.metadata?.title ?? `Task ${task.taskId}`,
         preview: String(task.result.report.answer).replace(/\s+/g, " ").slice(0, 200),
         body: String(task.result.report.answer).slice(0, 24_000),
         tags: ["agent_run", ...(task.input?.metadata?.agentId ? [`agent:${task.input.metadata.agentId}`] : [])],
         occurredAt: task.updatedAt ?? new Date().toISOString(),
-      }))
-      .catch(() => {});
+      },
+    });
   }
   if (!content || !conversationId || task.input?.capability !== "openclaw-general-v1") return;
   store.recordUpdate({ conversationId, key: `settled:${task.taskId}:${task.revision}`, content, workId: task.taskId });
@@ -528,12 +589,14 @@ async function handleItem(item) {
       data: { action: "nothing (no answer)", recentWork: work },
     });
   }
-  turn.commit({ reply, recentWork: work });
+  const committed = turn.commit({ reply, recentWork: work });
 
-  // Non-blocking Two-Plane Archive recording & BackgroundScout kick.
-  recordArchiveEventAsync({ conversationId, actor: "user", content: message.content, metadata: { messageId: message.messageId } });
-  if (reply) {
-    recordArchiveEventAsync({ conversationId, actor: "kenwise", content: reply, metadata: { replyTo: message.messageId } });
+  // Non-blocking Two-Plane Archive buffering & BackgroundScout kick (skip user turn if forgotten).
+  if (!committed?.didForget) {
+    recordArchiveEventAsync({ conversationId, actor: "user", content: message.content, metadata: { messageId: message.messageId } });
+    if (reply) {
+      recordArchiveEventAsync({ conversationId, actor: "kenwise", content: reply, metadata: { replyTo: message.messageId } });
+    }
   }
   if (archiveReady?.backgroundScout) {
     archiveReady.backgroundScout.notify({ conversationId, message: message.content });
@@ -844,7 +907,6 @@ const server = createServer(async (request, response) => {
   }
 });
 
-let stopping = false;
 server.listen(config.port, config.host, async () => {
   console.log(`KenWise: http://${config.host}:${config.port}/?token=${daemonToken.token}`);
   console.log(`Place: ${files.place}${files.contained ? "" : " (agents run without a container: EV_OPENCLAW_SANDBOX=host)"}`);
@@ -860,6 +922,8 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
     if (stopping) return;
     stopping = true;
+    clearTimeout(archiveIdleTimer);
+    archiveIdleTimer = null;
     scheduler.stop();
     consolidator.stop();
     nodeManager.stop();

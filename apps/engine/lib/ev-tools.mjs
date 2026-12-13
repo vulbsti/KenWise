@@ -254,7 +254,7 @@ export function createTurn({
       const q = required(query, "query");
       const hits = search(q, { exclude: [`message:${message.messageId}`] });
       let archiveHits = [];
-      if (ensureArchive) {
+      if (ensureArchive && (!ensureArchive.isReady || ensureArchive.isReady())) {
         try {
           const { deepArchive } = await ensureArchive();
           const res = await deepArchive.searchChronological({ query: q, limit: 4 });
@@ -715,12 +715,16 @@ export function createTurn({
         }
       }
       if (didForget && ensureArchive && (forgetQueries.length || erasedTexts.length)) {
-        void ensureArchive()
-          .then(async ({ deepArchive }) => {
-            for (const query of forgetQueries) await deepArchive.erase({ query }).catch(() => {});
-            for (const text of erasedTexts) await deepArchive.erase({ query: text.slice(0, 120) }).catch(() => {});
-          })
-          .catch(() => {});
+        const eraseNeedles = [...forgetQueries, ...erasedTexts.map((text) => text.slice(0, 120))];
+        ensureArchive.purgePending?.(eraseNeedles);
+        if (!ensureArchive.isReady || ensureArchive.isReady()) {
+          void ensureArchive()
+            .then(async ({ deepArchive }) => {
+              for (const query of forgetQueries) await deepArchive.erase({ query }).catch(() => {});
+              for (const text of erasedTexts) await deepArchive.erase({ query: text.slice(0, 120) }).catch(() => {});
+            })
+            .catch(() => {});
+        }
       }
 
       for (const spec of agentCreates) agents.create(spec);
@@ -730,6 +734,7 @@ export function createTurn({
       for (const taskId of queued) workers.dispatch(taskId);
       for (const { taskId } of told) if (!queued.includes(taskId)) workers.steer?.(taskId, { mode: "next" });
       for (const { taskId } of stopped) workers.stopRun(taskId).catch((error) => log(`[${new Date().toISOString()}] Could not stop the agent of work:${taskId}: ${error.message}`));
+      return { didForget };
     },
   };
 }
