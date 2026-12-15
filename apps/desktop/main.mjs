@@ -21,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createDesktopConfigStore, parseConnectUri, resolveLocalEngineDataDir } from "./lib/desktop-config.mjs";
 import { backgroundServiceStatus, setBackgroundServiceEnabled } from "./lib/background-service.mjs";
 import { createNodeClient } from "../engine/node-client.mjs";
+import { resolveNodeRuntime } from "../engine/lib/runtime-resolver.mjs";
 
 const desktopDir = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(desktopDir, "../..");
@@ -112,15 +113,30 @@ function withTokenUrl(baseUrl, token) {
 
 function startLocalEngine() {
   return new Promise((resolveUrl, reject) => {
-    const nodeBin = process.env.KENWISE_NODE_BIN || "node";
+    let runtime;
+    try {
+      runtime = resolveNodeRuntime({
+        projectRoot,
+        electronExecPath: process.execPath,
+        env: process.env,
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
     const dataDir = localDataDir();
-    const child = spawn(nodeBin, [engineEntry], {
+    const childEnv = {
+      ...process.env,
+      ...runtime.envPatch,
+      EV_DATA_DIR: dataDir,
+      KENWISE_USE_XDG: "1",
+    };
+    if (!runtime.envPatch?.ELECTRON_RUN_AS_NODE) {
+      delete childEnv.ELECTRON_RUN_AS_NODE;
+    }
+    const child = spawn(runtime.command, [engineEntry], {
       cwd: projectRoot,
-      env: {
-        ...process.env,
-        EV_DATA_DIR: dataDir,
-        KENWISE_USE_XDG: "1",
-      },
+      env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     engineProcess = child;
@@ -146,6 +162,14 @@ function startLocalEngine() {
 
     child.stdout.on("data", onChunk);
     child.stderr.on("data", (chunk) => { output += chunk.toString("utf8"); });
+    child.once("error", (error) => {
+      engineProcess = null;
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`KenWise engine failed to launch (${runtime.command}): ${error.message}`));
+      }
+    });
     child.once("exit", (code) => {
       engineProcess = null;
       if (!settled) {
@@ -646,7 +670,7 @@ function registerIpc() {
     const want = Boolean(enabled);
     const port = Number(readEnvSetting("EV_PORT", "4317")) || 4317;
     const status = await setBackgroundServiceEnabled(want, {
-      nodeBin: process.env.KENWISE_NODE_BIN || (process.execPath.includes("electron") ? "node" : process.execPath),
+      electronExecPath: process.execPath,
       engineEntry,
       dataDir: localDataDir(),
       projectRoot,

@@ -21,6 +21,7 @@
     "verify": "node verify/run.mjs",
     "package:server": "node scripts/build-packages.mjs --server",
     "package:desktop": "node scripts/build-packages.mjs --desktop",
+    "package:appimage": "node scripts/build-packages.mjs --appimage",
     "package:all": "node scripts/build-packages.mjs --all",
     "relay": "node apps/engine/relay-server.mjs",
     "qa": "node scripts/run-qa-scenarios.mjs",
