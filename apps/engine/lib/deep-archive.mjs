@@ -7,7 +7,20 @@ import { ensurePrivateDirectorySync } from "./file-permissions.mjs";
 import { FAST_DIM, FULL_DIM, l2Normalize, toPgVector, truncateAndNormalize } from "./embeddings.mjs";
 import { codedError } from "./store.mjs";
 
-const ARCHIVE_KINDS = new Set(["episode", "doc", "agent_run", "image", "audio", "video"]);
+export const ARCHIVE_KINDS = new Set([
+  "episode",
+  "doc",
+  "agent_run",
+  "image",
+  "audio",
+  "video",
+  "daily_digest",
+  "decision",
+  "learning",
+  "work_outcome",
+  "research",
+  "media_anchor",
+]);
 const MEDIA_KINDS = new Set(["image", "audio", "video"]);
 
 export const SCHEMA_SQL = `
@@ -55,8 +68,10 @@ CREATE TABLE IF NOT EXISTS memory_watermarks (
   job_name        TEXT PRIMARY KEY,
   last_event_time TIMESTAMPTZ NOT NULL,
   last_event_id   UUID,
+  metadata        JSONB NOT NULL DEFAULT '{}',
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE memory_watermarks ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}';
 `;
 
 function toIso(value) {
@@ -312,6 +327,45 @@ export class DeepArchive {
       }
     }
     return ordered;
+  }
+
+  async listUnembeddedItems({ limit = 100 } = {}) {
+    const maxRows = Math.max(1, Math.min(500, Number(limit) || 100));
+    const { rows } = await this.backend.query(
+      `SELECT id, kind, scope, title, preview, body, media_path, mime_type, event_ids, tags, occurred_at, created_at
+       FROM archive_items
+       WHERE emb_768 IS NULL
+       ORDER BY occurred_at DESC, created_at DESC
+       LIMIT $1`,
+      [maxRows]
+    );
+    return rows.map(mapArchiveFull);
+  }
+
+  async updateItemEmbeddings(id, { emb256 = null, emb768 = null } = {}) {
+    if (!id || typeof id !== "string") {
+      throw codedError("INVALID_ARCHIVE_ITEM", "updateItemEmbeddings requires an item id");
+    }
+    const v768 = emb768 ? l2Normalize(emb768) : null;
+    const v256 = emb256 ? l2Normalize(emb256) : (v768 ? truncateAndNormalize(v768, FAST_DIM) : null);
+    if (!v768 && !v256) {
+      throw codedError("INVALID_VECTOR", "updateItemEmbeddings requires emb768 or emb256");
+    }
+    if (v768 && v768.length !== FULL_DIM) {
+      throw codedError("INVALID_VECTOR", `emb768 must have ${FULL_DIM} dimensions`);
+    }
+    if (v256 && v256.length !== FAST_DIM) {
+      throw codedError("INVALID_VECTOR", `emb256 must have ${FAST_DIM} dimensions`);
+    }
+    const { rows } = await this.backend.query(
+      `UPDATE archive_items
+       SET emb_256 = COALESCE($2::vector, emb_256),
+           emb_768 = COALESCE($3::vector, emb_768)
+       WHERE id = $1::uuid
+       RETURNING id, kind, scope, title, preview, body, media_path, mime_type, event_ids, tags, occurred_at, created_at`,
+      [id, v256 ? toPgVector(v256) : null, v768 ? toPgVector(v768) : null]
+    );
+    return rows.length ? mapArchiveFull(rows[0]) : null;
   }
 
   async searchChronological({
@@ -600,7 +654,7 @@ export class DeepArchive {
 
   async getWatermark(jobName) {
     const { rows } = await this.backend.query(
-      `SELECT job_name, last_event_time, last_event_id, updated_at
+      `SELECT job_name, last_event_time, last_event_id, metadata, updated_at
        FROM memory_watermarks
        WHERE job_name = $1`,
       [String(jobName)]
@@ -611,27 +665,31 @@ export class DeepArchive {
       jobName: row.job_name,
       lastEventTime: toIso(row.last_event_time),
       lastEventId: row.last_event_id ?? null,
+      metadata: typeof row.metadata === "string" ? JSON.parse(row.metadata) : (row.metadata ?? {}),
       updatedAt: toIso(row.updated_at),
     };
   }
 
-  async setWatermark(jobName, { lastEventTime, lastEventId = null } = {}) {
+  async setWatermark(jobName, { lastEventTime, lastEventId = null, metadata = {} } = {}) {
     const ts = toIso(lastEventTime);
+    const meta = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata : {};
     const { rows } = await this.backend.query(
-      `INSERT INTO memory_watermarks (job_name, last_event_time, last_event_id, updated_at)
-       VALUES ($1, $2::timestamptz, $3::uuid, NOW())
+      `INSERT INTO memory_watermarks (job_name, last_event_time, last_event_id, metadata, updated_at)
+       VALUES ($1, $2::timestamptz, $3::uuid, $4::jsonb, NOW())
        ON CONFLICT (job_name) DO UPDATE SET
          last_event_time = EXCLUDED.last_event_time,
          last_event_id = EXCLUDED.last_event_id,
+         metadata = EXCLUDED.metadata,
          updated_at = NOW()
-       RETURNING job_name, last_event_time, last_event_id, updated_at`,
-      [String(jobName), ts, lastEventId ?? null]
+       RETURNING job_name, last_event_time, last_event_id, metadata, updated_at`,
+      [String(jobName), ts, lastEventId ?? null, JSON.stringify(meta)]
     );
     const row = rows[0];
     return {
       jobName: row.job_name,
       lastEventTime: toIso(row.last_event_time),
       lastEventId: row.last_event_id ?? null,
+      metadata: typeof row.metadata === "string" ? JSON.parse(row.metadata) : (row.metadata ?? {}),
       updatedAt: toIso(row.updated_at),
     };
   }

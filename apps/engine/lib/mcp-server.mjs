@@ -50,7 +50,7 @@ const ALL_TOOLS = [
   },
   {
     name: "request_approval",
-    description: "Create a Tier 1 approval card for the user before performing an external mutation or patching a file outside your workspace.",
+    description: "Request approval before performing an external mutation or patching a file outside your workspace. Automatically executes if covered by an active Tier 2 standing mandate; otherwise queues a Tier 1 approval card for the user.",
     inputSchema: {
       type: "object",
       properties: {
@@ -58,7 +58,10 @@ const ALL_TOOLS = [
         summary: { type: "string", description: "What will change and why" },
         kind: { type: "string", enum: ["external_action", "file_patch"], description: "Type of approval" },
         targetPath: { type: "string", description: "Optional target file path for file_patch" },
-        previewDiff: { type: "string", description: "Optional unified diff preview" }
+        previewDiff: { type: "string", description: "Optional unified diff preview" },
+        scope: { type: "string", description: "Optional scope prefix for Tier 2 standing mandate matching" },
+        spendUsd: { type: "number", minimum: 0, description: "Optional estimated spend in USD for Tier 2 mandate cap checks" },
+        payload: { type: "object", description: "Optional action payload (e.g. { content } for file_patch)" }
       },
       required: ["title", "summary"],
       additionalProperties: false
@@ -243,7 +246,7 @@ export class ScopedMcpServer {
 
     if (name === "request_approval") {
       if (!this.approvals) throw new Error("Approval manager is unavailable");
-      const approval = this.approvals.propose({
+      const proposal = {
         runId: scope.runId ?? null,
         agentId: scope.agentId ?? null,
         tier: "tier1_confirm",
@@ -252,10 +255,35 @@ export class ScopedMcpServer {
         summary: String(args.summary ?? "").trim(),
         targetPath: args.targetPath ? String(args.targetPath) : null,
         previewDiff: args.previewDiff ? String(args.previewDiff) : null,
-      });
+        payload: args.payload && typeof args.payload === "object" && !Array.isArray(args.payload) ? args.payload : {},
+      };
+      if (typeof this.approvals.proposeAndMaybeExecute === "function") {
+        const result = await this.approvals.proposeAndMaybeExecute({
+          ...proposal,
+          autoApproveTier2: true,
+          scope: args.scope ?? args.targetPath ?? null,
+          spendUsd: args.spendUsd ?? 0,
+        });
+        const approval = result.approval;
+        return JSON.stringify({
+          approvalId: approval.approvalId,
+          tier: approval.tier,
+          status: approval.status,
+          executed: Boolean(result.executed),
+          mandateId: result.mandateId ?? null,
+          ...(result.executionResult !== undefined ? { executionResult: result.executionResult } : {}),
+          note: result.executed
+            ? "Auto-approved and executed under an active Tier 2 standing mandate."
+            : "Approval card queued for the user. Do not perform the gated mutation until approved.",
+        }, null, 2);
+      }
+      const approval = this.approvals.propose(proposal);
       return JSON.stringify({
         approvalId: approval.approvalId,
+        tier: approval.tier,
         status: approval.status,
+        executed: false,
+        mandateId: null,
         note: "Approval card queued for the user. Do not perform the gated mutation until approved."
       }, null, 2);
     }

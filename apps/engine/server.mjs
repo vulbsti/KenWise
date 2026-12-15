@@ -22,9 +22,12 @@ import { useTimeZone, useClock, clock, stamp, nowLine } from "./lib/local-time.m
 import { workerAccountWait } from "./lib/openclaw-worker-adapter.mjs";
 import { ActiveMemory, ActiveMemoryConsolidator } from "./lib/active-memory.mjs";
 import { EmbeddingClient } from "./lib/embeddings.mjs";
+import { EmbedModelManager, LocalEmbedRuntime } from "./lib/embed-runtime.mjs";
+import { EmbeddingQueue } from "./lib/embedding-queue.mjs";
 import { DeepArchive } from "./lib/deep-archive.mjs";
 import { ArchiveRetriever, BackgroundScout } from "./lib/archive-retriever.mjs";
-import { EpisodeChunker } from "./lib/episode-chunker.mjs";
+import { RawLogStore } from "./lib/raw-logs.mjs";
+import { DailyCompiler } from "./lib/daily-compiler.mjs";
 import { LiveBrowserViewer } from "./lib/live-browser-viewer.mjs";
 import { KenWiseWsHub, WebSocketTicketStore, environmentDiscoveryPayload } from "./lib/ws-hub.mjs";
 import { EngineRelayClient } from "./lib/relay-tunnel.mjs";
@@ -72,11 +75,15 @@ const signIns = new SignIns({ connections });
 const assistantWorkerRoot = join(dataRoot, "work");
 const assistantSupervisor = await AssistantSupervisor.open({ store, artifactRoot: join(dataRoot, "files") });
 const activeMemory = new ActiveMemory({ root: join(dataRoot, "memory") });
+const rawLogs = new RawLogStore({ root: join(dataRoot, "logs") });
+const embedModels = new EmbedModelManager();
+const localEmbedRuntime = new LocalEmbedRuntime({ projectRoot, modelManager: embedModels });
 const embeddingClient = new EmbeddingClient({
   url: process.env.KENWISE_EMBED_URL || null,
   model: process.env.KENWISE_EMBED_MODEL || undefined,
   apiKey: process.env.KENWISE_EMBED_API_KEY || null,
   connections,
+  localRuntime: localEmbedRuntime,
 });
 
 let stopping = false;
@@ -125,6 +132,7 @@ async function ensureArchive() {
       const archiveRetriever = new ArchiveRetriever({ deepArchive, activeMemory });
       const backgroundScout = new BackgroundScout({ retriever: archiveRetriever });
       archiveReady = { deepArchive, archiveRetriever, backgroundScout };
+      embeddingQueue?.kick?.({ sync: true });
       return archiveReady;
     }).catch((error) => {
       archivePromise = null;
@@ -216,7 +224,19 @@ const agentRegistry = new AgentRegistry({ store, agentsRoot: join(dataRoot, "age
 const projects = new ProjectStore({ store, activeMemory });
 const attachments = new AttachmentStore({ store, mediaRoot: join(dataRoot, "media"), ensureArchive });
 const consolidator = new ActiveMemoryConsolidator({ activeMemory, ensureArchive, agentRegistry });
-const episodeChunker = new EpisodeChunker({ ensureArchive });
+const embeddingQueue = new EmbeddingQueue({
+  store,
+  getDeepArchive: async () => (await ensureArchive()).deepArchive,
+  embeddings: embeddingClient,
+});
+const dailyCompiler = new DailyCompiler({
+  rawLogs,
+  activeMemory,
+  ensureArchive,
+  agentRegistry,
+  embeddingQueue,
+  journalsRoot: join(dataRoot, "archive", "days"),
+});
 const liveBrowserViewer = new LiveBrowserViewer();
 
 let environmentId = store.setting("environmentId");
@@ -239,7 +259,15 @@ let streamHub = null;
 const scheduler = new ProactiveScheduler({
   store,
   activeMemory,
-  onConsolidate: async () => consolidator.run({ force: true, trigger: "schedule" }),
+  onConsolidate: async () => {
+    const compiled = await dailyCompiler.compilePendingDays({ includeToday: true });
+    const cons = await consolidator.run({ force: true, trigger: "schedule" }).catch(() => null);
+    return {
+      processedEvents: (compiled?.compiledDays?.length ?? 0) + (cons?.processedEvents ?? 0),
+      updatedFiles: cons?.updatedFiles ?? [],
+      compiled,
+    };
+  },
   onMorningBrief: async ({ schedule, manual }) => {
     const pendingApprovals = approvals.list({ status: "pending" });
     const allTasks = await assistantSupervisor.listTasks().catch(() => []);
@@ -445,13 +473,24 @@ function postTaskUpdate(task) {
   const content = taskUpdate(task);
   const conversationId = task.input?.metadata?.conversationId;
   if (task.input?.capability === "openclaw-general-v1" && task.status === "completed" && task.result?.report?.answer) {
+    const title = task.input?.metadata?.title ?? `Task ${task.taskId}`;
+    const answerText = String(task.result.report.answer);
+    try {
+      rawLogs.append({
+        conversationId: conversationId || "default",
+        actor: task.input?.metadata?.agentId ? `agent:${task.input.metadata.agentId}` : "agent:worker",
+        kind: "agent_run",
+        content: `[${title}] ${answerText.slice(0, 8_000)}`,
+        metadata: { taskId: task.taskId, agentId: task.input?.metadata?.agentId ?? null },
+      });
+    } catch {}
     queueArchiveOp({
       type: "item",
       data: {
         kind: "agent_run",
-        title: task.input?.metadata?.title ?? `Task ${task.taskId}`,
-        preview: String(task.result.report.answer).replace(/\s+/g, " ").slice(0, 200),
-        body: String(task.result.report.answer).slice(0, 24_000),
+        title,
+        preview: answerText.replace(/\s+/g, " ").slice(0, 200),
+        body: answerText.slice(0, 24_000),
         tags: ["agent_run", ...(task.input?.metadata?.agentId ? [`agent:${task.input.metadata.agentId}`] : [])],
         occurredAt: task.updatedAt ?? new Date().toISOString(),
       },
@@ -534,12 +573,21 @@ async function handleItem(item) {
   const scoutBuffered = archiveReady?.backgroundScout?.drain(conversationId) ?? [];
   const scoutNotes = scoutBuffered.map((entry) => entry.brief).filter(Boolean).join("\n\n");
 
+  const recentFrame = recentConversationText(conversationId, message.sequence, 6);
+  const activeProj = projects.list().find((p) => (p.conversationId || `project:${p.slug}`) === conversationId);
+  const frameWithProject = [
+    activeProj ? `Active project: ${activeProj.title} (${activeProj.description || activeProj.slug})` : "",
+    recentFrame,
+  ].filter(Boolean).join("\n");
+
   const turn = createTurn({
     store,
     supervisor: assistantSupervisor,
     workers: assistantWorkers,
     activeMemory,
     ensureArchive,
+    rawLogs,
+    recentFrame: frameWithProject,
     nodeManager,
     scheduler,
     projects,
@@ -607,18 +655,22 @@ async function handleItem(item) {
   }
   const committed = turn.commit({ reply, recentWork: work });
 
-  // Non-blocking Two-Plane Archive buffering & BackgroundScout kick (skip user turn if forgotten).
+  // Crash-safe daily raw log append + non-blocking Two-Plane Archive buffering & BackgroundScout kick.
   if (!committed?.didForget) {
+    try {
+      rawLogs.append({ conversationId, actor: "user", kind: "message", content: message.content, metadata: { messageId: message.messageId } });
+      if (reply) {
+        rawLogs.append({ conversationId, actor: "kenwise", kind: "message", content: reply, metadata: { replyTo: message.messageId } });
+      }
+    } catch {}
     recordArchiveEventAsync({ conversationId, actor: "user", content: message.content, metadata: { messageId: message.messageId } });
     if (reply) {
       recordArchiveEventAsync({ conversationId, actor: "kenwise", content: reply, metadata: { replyTo: message.messageId } });
     }
   }
   if (archiveReady?.backgroundScout) {
-    archiveReady.backgroundScout.notify({ conversationId, message: message.content });
-  }
-  if (!committed?.didForget && archiveReady) {
-    episodeChunker.kick({ trigger: "turn" });
+    const scoutFrame = [frameWithProject, message.content].filter(Boolean).join("\n").slice(0, 3000);
+    archiveReady.backgroundScout.notify({ conversationId, message: scoutFrame });
   }
 }
 
@@ -785,7 +837,15 @@ async function pumpWsChanges() {
 store.onChange(() => { if (!stopping) void pumpWsChanges(); });
 
 const routeHandlers = [
-  createMemoryRoutes({ activeMemory, ensureArchive, consolidator }),
+  createMemoryRoutes({
+    activeMemory,
+    ensureArchive,
+    consolidator,
+    rawLogs,
+    dailyCompiler,
+    embeddingClient,
+    embeddingQueue,
+  }),
   createControlRoutes({
     store,
     approvals,
@@ -1092,6 +1152,12 @@ wsHub.attach(server);
 server.listen(config.port, config.host, async () => {
   console.log(`KenWise: http://${config.host}:${config.port}/?token=${daemonToken.token}`);
   console.log(`Place: ${files.place}${files.contained ? "" : " (agents run without a container: EV_OPENCLAW_SANDBOX=host)"}`);
+  embeddingQueue.start({ syncOnStart: false });
+  if (process.env.KENWISE_AUTO_DOWNLOAD_EMBED !== "0" && localEmbedRuntime.resolveBinary() && !embedModels.isReady("text")) {
+    void embedModels.startBackgroundDownload("text").then((res) => {
+      if (res?.ready) embeddingQueue.kick({ sync: true });
+    });
+  }
   if (process.env.KENWISE_RELAY_URL) {
     relayClient = new EngineRelayClient({
       relayUrl: process.env.KENWISE_RELAY_URL,
@@ -1119,7 +1185,9 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     archiveIdleTimer = null;
     scheduler.stop();
     consolidator.stop();
-    episodeChunker.stop();
+    dailyCompiler.stop();
+    embeddingQueue.stop();
+    await localEmbedRuntime.stop().catch(() => {});
     nodeManager.stop();
     await relayClient?.stop().catch(() => {});
     liveBrowserViewer.closeAll();

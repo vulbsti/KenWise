@@ -37,8 +37,8 @@ Run these before calling a change done. `npm run qa` and `npm run qa:arc` call r
 | Model skills | `apps/engine/skills/`, `apps/worker/skills/extended-task/SKILL.md` |
 | Worker supervisor, OpenClaw & CLI harnesses | `apps/engine/lib/assistant-supervisor.mjs`, `assistant-worker-service.mjs`, `openclaw-worker-adapter.mjs`, `cli-harness-runner.mjs`, `harnesses.mjs`, `docker/openclaw/Dockerfile` |
 | Quality reviewer | `apps/engine/lib/ev-quality-gate.mjs` |
-| Two-plane memory & archive | `apps/engine/lib/active-memory.mjs`, `deep-archive.mjs`, `archive-retriever.mjs`, `embeddings.mjs`, `episode-chunker.mjs` |
-| Control plane, approvals, nodes, MCP & scheduler | `apps/engine/lib/agent-registry.mjs`, `approvals.mjs`, `node-manager.mjs`, `node-executor.mjs`, `mcp-server.mjs`, `scheduler.mjs`, `projects.mjs`, `attachments.mjs` |
+| Two-plane memory, daily compiler & embeddings | `apps/engine/lib/active-memory.mjs`, `raw-logs.mjs`, `daily-compiler.mjs`, `deep-archive.mjs`, `archive-retriever.mjs`, `embeddings.mjs`, `embed-runtime.mjs`, `embedding-queue.mjs` |
+| Control plane, approvals, nodes, MCP & scheduler | `apps/engine/lib/agent-registry.mjs`, `approvals.mjs`, `node-manager.mjs`, `node-executor.mjs`, `mcp-server.mjs`, `scheduler.mjs`, `projects.mjs`, `attachments.mjs`, `runtime-resolver.mjs` |
 | Transport & remote relay | `apps/engine/lib/ws-codec.mjs`, `ws-hub.mjs`, `relay-tunnel.mjs`, `apps/engine/relay-server.mjs`, `apps/engine/node-client.mjs` |
 | Storage & search | `apps/engine/lib/store.mjs` |
 | Model routing, relay & accounts | `apps/engine/lib/ev-model.mjs`, `connections.mjs`, `model-routes.mjs`, `model-relay.mjs`, `cli-brain-adapter.mjs` |

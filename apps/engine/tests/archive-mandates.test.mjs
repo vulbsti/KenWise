@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { ApprovalManager } from "../lib/approvals.mjs";
 import { DeepArchive } from "../lib/deep-archive.mjs";
 import { EmbeddingClient, FULL_DIM, MAX_MEDIA_BYTES } from "../lib/embeddings.mjs";
-import { EpisodeChunker } from "../lib/episode-chunker.mjs";
 import { openStore } from "../lib/store.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -19,125 +18,6 @@ function unitVec(slot = 0) {
   vec[slot] = 1;
   return vec;
 }
-
-test("EpisodeChunker groups sessions, splits on gaps/maxTurns, skips trivial blocks, respects settleAgeMs, and advances watermark idempotently", async () => {
-  const archive = await DeepArchive.open();
-  let nowMs = Date.parse("2026-12-10T12:00:00.000Z");
-
-  try {
-    // Session 1 (conv-a): 2 substantive turns at 10:00-10:02
-    const e1 = await archive.appendEvent({
-      conversationId: "conv-a",
-      actor: "user",
-      content: "Let us design the PostgreSQL pgvector indexing layout for KenWise Deep Archive.",
-      createdAt: "2026-12-10T10:00:00.000Z",
-    });
-    const e2 = await archive.appendEvent({
-      conversationId: "conv-a",
-      actor: "kenwise",
-      content: "We will store 256d Matryoshka vectors in HNSW and rescore top candidates with full 768d vectors.",
-      createdAt: "2026-12-10T10:02:00.000Z",
-    });
-
-    // Session 2 (conv-a): >30 min gap -> separate block, trivial acknowledgments only (settled)
-    await archive.appendEvent({
-      conversationId: "conv-a",
-      actor: "user",
-      content: "ok",
-      createdAt: "2026-12-10T10:45:00.000Z",
-    });
-    await archive.appendEvent({
-      conversationId: "conv-a",
-      actor: "user",
-      content: "thanks!",
-      createdAt: "2026-12-10T10:46:00.000Z",
-    });
-
-    // Session 3 (conv-b): 5 turns within 5 minutes -> with maxTurns=3 splits into 2 blocks (3 + 2).
-    // Last turn is at 11:59:00 (1 min before nowMs=12:00:00), so block 2 is UNSETTLED under settleAgeMs=5m!
-    const bEvents = [];
-    for (let i = 0; i < 5; i++) {
-      bEvents.push(await archive.appendEvent({
-        conversationId: "conv-b",
-        actor: i % 2 === 0 ? "user" : "kenwise",
-        content: `Turn ${i + 1}: reviewing deployment rollout checklist item #${i + 1} for production cluster.`,
-        createdAt: i < 3
-          ? new Date(Date.parse("2026-12-10T11:00:00.000Z") + i * 60_000).toISOString()
-          : new Date(Date.parse("2026-12-10T11:58:00.000Z") + (i - 3) * 60_000).toISOString(),
-      }));
-    }
-
-    const summarizeCalls = [];
-    const chunker = new EpisodeChunker({
-      deepArchive: archive,
-      sessionGapMs: 30 * 60 * 1000,
-      maxTurns: 3,
-      minContentChars: 40,
-      settleAgeMs: 5 * 60 * 1000,
-      clock: () => nowMs,
-      useModel: false,
-      summarize: async ({ conversationId, events }) => {
-        summarizeCalls.push({ conversationId, count: events.length });
-        if (conversationId === "conv-b") {
-          // Verify failed summarizer degrades cleanly to extractive fallback without failing the run.
-          throw new Error("simulated model outage");
-        }
-        return {
-          title: "Deep Archive pgvector design",
-          preview: "Chose 256d Matryoshka HNSW + 768d rescoring for Deep Archive.",
-          tags: ["pgvector", "architecture"],
-        };
-      },
-      log: () => {},
-    });
-
-    // Run 1 (non-forced): should index conv-a session 1 + skip conv-a trivial block + index conv-b first 3-turn block,
-    // while deferring conv-b's recent 2-turn block (11:58..11:59).
-    const r1 = await chunker.run({ force: false });
-    assert.equal(r1.indexedEpisodes, 2);
-    assert.equal(r1.skippedBlocks, 1);
-    assert.equal(r1.deferredEvents, 2);
-    assert.equal(r1.processedEvents, 7);
-    assert.equal(r1.watermark.lastEventId, bEvents[2].id);
-
-    const epA = r1.episodes.find((ep) => ep.title === "Deep Archive pgvector design");
-    assert.ok(epA);
-    assert.equal(epA.kind, "episode");
-    assert.deepEqual(epA.eventIds, [e1.id, e2.id]);
-    assert.match(epA.body, /\[2026-12-10T10:00:00\.000Z\] user:/);
-    assert.match(epA.body, /\[2026-12-10T10:02:00\.000Z\] kenwise:/);
-
-    const epB1 = r1.episodes.find((ep) => ep.eventIds.length === 3);
-    assert.ok(epB1, "conv-b maxTurns=3 block must use extractive fallback cleanly");
-    assert.ok(epB1.title.length > 0 && epB1.preview.length > 0);
-
-    // Run 2 immediately (still unsettled): no duplicate indexing, still defers the 2 recent turns.
-    const r2 = await chunker.run({ force: false });
-    assert.equal(r2.indexedEpisodes, 0);
-    assert.equal(r2.deferredEvents, 2);
-
-    // Run 3 with force: true (or after clock advances past settleAgeMs): indexes deferred block and advances watermark.
-    const r3 = await chunker.run({ force: true });
-    assert.equal(r3.indexedEpisodes, 1);
-    assert.equal(r3.deferredEvents, 0);
-    assert.deepEqual(r3.episodes[0].eventIds, [bEvents[3].id, bEvents[4].id]);
-    assert.equal(r3.watermark.lastEventId, bEvents[4].id);
-
-    // Run 4: completely idempotent when no new events exist.
-    const r4 = await chunker.run({ force: true });
-    assert.equal(r4.processedEvents, 0);
-    assert.equal(r4.indexedEpisodes, 0);
-
-    // Verify lifecycle helpers kick / whenIdle / stop work cleanly.
-    chunker.kick({ force: true });
-    await chunker.whenIdle();
-    chunker.stop();
-    const afterStop = await chunker.run({ force: true });
-    assert.equal(afterStop.processedEvents, 0);
-  } finally {
-    await archive.close();
-  }
-});
 
 test("EmbeddingClient.embedMedia encodes real multimodal payloads for provider/Google/Ollama, rejects OpenAI, and enforces size/file checks", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kw-media-emb-"));

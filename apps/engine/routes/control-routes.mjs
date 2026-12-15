@@ -179,7 +179,7 @@ export function createControlRoutes({
       const node = nodeManager.getNode(nodeId);
       if (!node) throw Object.assign(new Error(`Node ${nodeId} not found`), { statusCode: 404, code: "NODE_NOT_FOUND" });
       const body = await readJson(request);
-      const approval = approvals.propose({
+      const proposal = {
         approvalId: body.approvalId,
         runId: body.runId ?? null,
         agentId: body.agentId ?? `node:${nodeId}`,
@@ -191,8 +191,14 @@ export function createControlRoutes({
         previewDiff: body.previewDiff ?? null,
         payload: { ...(body.payload ?? {}), nodeId },
         expiresAt: body.expiresAt ?? null,
-      });
-      return json(response, 201, { approval });
+        scope: body.scope ?? body.targetPath ?? null,
+        spendUsd: body.spendUsd ?? 0,
+        autoApproveTier2: body.autoApproveTier2 !== false,
+      };
+      const result = typeof approvals.proposeAndMaybeExecute === "function"
+        ? await approvals.proposeAndMaybeExecute(proposal)
+        : { approval: approvals.propose(proposal), executed: false };
+      return json(response, 201, result);
     }
     const offlineMatch = /^\/api\/v1\/nodes\/([^/]+)\/offline$/.exec(pathname);
     if (offlineMatch && method === "POST") {
