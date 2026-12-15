@@ -202,6 +202,7 @@ export class EmbeddingClient {
     model = process.env.KENWISE_EMBED_MODEL || DEFAULT_EMBED_MODEL,
     apiKey = process.env.KENWISE_EMBED_API_KEY || null,
     connections = null,
+    localRuntime = null,
     env = process.env,
     autoProbe = true,
     ollamaUrl = LOCAL_OLLAMA_URL,
@@ -214,6 +215,7 @@ export class EmbeddingClient {
     this.model = String(model || DEFAULT_EMBED_MODEL).trim();
     this.apiKey = apiKey || null;
     this.connections = connections;
+    this.localRuntime = localRuntime;
     this.env = env;
     this.autoProbe = Boolean(autoProbe);
     this.ollamaUrl = String(ollamaUrl || LOCAL_OLLAMA_URL).replace(/\/+$/, "");
@@ -226,7 +228,29 @@ export class EmbeddingClient {
   }
 
   isConfigured() {
-    return Boolean(this.provider || this.url || this._detected);
+    return Boolean(this.provider || this.url || this.localRuntime?.isAvailable?.() || this._detected);
+  }
+
+  status() {
+    let activeBackend = null;
+    let model = this.model;
+    if (this.provider) {
+      activeBackend = "provider";
+    } else if (this.url) {
+      activeBackend = buildEmbedEndpoint(this.url).style;
+    } else if (this.localRuntime?.isAvailable?.()) {
+      activeBackend = "local_runtime";
+      model = this.localRuntime.modelName || this.model;
+    } else if (this._detected?.kind) {
+      activeBackend = this._detected.kind;
+      model = this._detected.model || this.model;
+    }
+    return {
+      configured: Boolean(activeBackend),
+      activeBackend,
+      model,
+      localRuntime: this.localRuntime?.status?.() ?? null,
+    };
   }
 
   async resolveBackend() {
@@ -234,6 +258,12 @@ export class EmbeddingClient {
     if (this.url) {
       const { url, style } = buildEmbedEndpoint(this.url);
       return { kind: style, url, model: this.model, apiKey: this.apiKey };
+    }
+    if (this.localRuntime?.isAvailable?.()) {
+      return {
+        kind: "local_runtime",
+        model: this.localRuntime.modelName || this.model,
+      };
     }
     if (!this.autoProbe) return null;
     if (this._detected !== undefined) return this._detected;
@@ -318,6 +348,21 @@ export class EmbeddingClient {
       const vectors = await this.provider({ inputs, mode, model: backend.model });
       if (!Array.isArray(vectors) || vectors.length !== inputs.length) {
         throw codedError("EMBEDDING_FAILED", "Embedding provider returned mismatched vector count");
+      }
+      return vectors;
+    }
+
+    if (backend.kind === "local_runtime") {
+      if (mode === "media") {
+        const results = [];
+        for (const item of inputs) {
+          results.push(await this.localRuntime.embedMedia(item));
+        }
+        return results;
+      }
+      const vectors = await this.localRuntime.embedText(inputs);
+      if (!Array.isArray(vectors) || vectors.length !== inputs.length) {
+        throw codedError("EMBEDDING_FAILED", "Local embed runtime returned mismatched vector count");
       }
       return vectors;
     }
