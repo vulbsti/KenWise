@@ -22,8 +22,10 @@
     "package:server": "node scripts/build-packages.mjs --server",
     "package:desktop": "node scripts/build-packages.mjs --desktop",
     "package:all": "node scripts/build-packages.mjs --all",
+    "relay": "node apps/engine/relay-server.mjs",
     "qa": "node scripts/run-qa-scenarios.mjs",
-    "qa:arc": "node scripts/run-qa-arc.mjs"
+    "qa:arc": "node scripts/run-qa-arc.mjs",
+    "qa:memory": "node scripts/run-qa-memory.mjs"
   },
   "engines": {
     "node": ">=22.19"

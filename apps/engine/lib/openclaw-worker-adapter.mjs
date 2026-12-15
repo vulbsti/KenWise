@@ -2,7 +2,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, watch } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createServer } from "node:net";
+import { join, sep } from "node:path";
 import { currentFallbackModel, currentRoutes, modelSettings } from "./ev-model.mjs";
 import { FORWARDER } from "./model-relay.mjs";
 import { ensurePrivateDirectorySync } from "./file-permissions.mjs";
@@ -110,7 +111,35 @@ function stableSessionHeader(taskId) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export function openClawTaskConfig({ taskId, workspacePath, searchPlugin = null, relay, model = workerModel() }) {
+export function deterministicCdpPort(taskId) {
+  return 26000 + (createHash("sha256").update(`cdp:${taskId}`).digest().readUInt16BE(0) % 16000);
+}
+
+function tryBindLoopback(port) {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.unref?.();
+    server.once("error", () => resolve(null));
+    server.listen(port, "127.0.0.1", () => {
+      const actual = server.address()?.port ?? null;
+      server.close(() => resolve(actual));
+    });
+  });
+}
+
+export async function allocateCdpPort(taskId) {
+  const gatewayPort = 24000 + (createHash("sha256").update(`browser:${taskId}`).digest().readUInt16BE(0) % 18000);
+  const preferred = deterministicCdpPort(taskId);
+  if (preferred !== gatewayPort) {
+    const bound = await tryBindLoopback(preferred);
+    if (bound) return bound;
+  }
+  const fallback = await tryBindLoopback(0);
+  if (fallback) return fallback;
+  return preferred !== gatewayPort ? preferred : preferred + 1;
+}
+
+export function openClawTaskConfig({ taskId, workspacePath, searchPlugin = null, relay, model = workerModel(), cdpPort = null, browserProfileDir = null }) {
   const primary = `${model.provider}/${model.id}`;
   const port = 24000 + (createHash("sha256").update(`browser:${taskId}`).digest().readUInt16BE(0) % 18000);
   const providerHeaders = {
@@ -119,7 +148,13 @@ export function openClawTaskConfig({ taskId, workspacePath, searchPlugin = null,
   };
   return {
     gateway: { port },
-    browser: { enabled: true, headless: true, noSandbox: true },
+    browser: {
+      enabled: true,
+      headless: true,
+      noSandbox: true,
+      ...(cdpPort ? { remoteDebuggingPort: cdpPort } : {}),
+      ...(browserProfileDir ? { userDataDir: browserProfileDir } : {}),
+    },
     tools: { deny: ["sessions_spawn"], ...(searchPlugin ? { web: { search: { provider: "duckduckgo" } } } : {}) },
     ...(searchPlugin ? { plugins: { load: { paths: [searchPlugin] }, entries: { duckduckgo: { enabled: true } }, allow: ["duckduckgo"] } } : {}),
     agents: {
@@ -193,9 +228,21 @@ export function openClawCommand({
   containerName = `kenwise-openclaw-${runId.slice(0, 12)}`
 }) {
   if (!sandbox) return { command: executable, args };
-  const own = [...new Set([sandbox.mountRoot, homeDir, ...(sandbox.specialistDir ? [sandbox.specialistDir] : [])])].flatMap((path) => ["-v", `${path}:${path}`]);
+  const ownPaths = [sandbox.mountRoot, homeDir, ...(sandbox.specialistDir ? [sandbox.specialistDir] : [])];
+  if (sandbox.browserProfileDir && !ownPaths.some((root) => sandbox.browserProfileDir === root || sandbox.browserProfileDir.startsWith(`${root}${sep}`))) {
+    ownPaths.push(sandbox.browserProfileDir);
+  }
+  const own = [...new Set(ownPaths)].flatMap((path) => ["-v", `${path}:${path}`]);
   const forwarder = join(sessionDir, "relay-forward.mjs");
   const relay = relaySocket ? ["-v", `${relaySocket}:${relaySocket}`] : [];
+  let portArgs = [];
+  if (sandbox.cdpPort !== undefined && sandbox.cdpPort !== null) {
+    const port = Number(sandbox.cdpPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw Object.assign(new Error(`Invalid sandbox cdpPort: ${sandbox.cdpPort}`), { code: "INVALID_CDP_PORT" });
+    }
+    portArgs = ["-p", `127.0.0.1:${port}:${port}`];
+  }
   const command = relaySocket
     ? ["sh", "-c", 'node "$1" "$2" "$3" & shift 3; exec "$@"', "kenwise-agent", forwarder, relaySocket, String(RELAY_PORT_IN_CONTAINER), executable, ...args]
     : [executable, ...args];
@@ -205,7 +252,7 @@ export function openClawCommand({
       "run", "--rm", ...initArgs, "--name", containerName, "--label", `ev.task=${taskId}`,
       "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, ...(isPodman(cli) ? ["--userns=keep-id"] : []),
       "--cpus", String(sandbox.cpus ?? 2), "--memory", sandbox.memory ?? "4g", "--pids-limit", "1024", "--shm-size", "1g",
-      ...securityArgs, "--cap-drop", "ALL",
+      ...securityArgs, "--cap-drop", "ALL", ...portArgs,
       ...mountArgs(files ?? {}, cli), ...own, ...relay, "-v", `${sessionDir}:${sessionDir}:ro`, "-w", workspacePath,
       "-e", `HOME=${homeDir}`, "-e", "OPENCLAW_CONFIG_PATH",
       sandbox.image, ...command
@@ -260,7 +307,7 @@ function workerEnvironment(configPath, homeDir) {
 }
 
 export class OpenClawWorkerAdapter {
-  constructor({ taskId, workspacePath, sessionDir, homeDir, stallMs = 600_000, executable = "openclaw", sandbox = null, relay = null, model = workerModel() }) {
+  constructor({ taskId, workspacePath, sessionDir, homeDir, stallMs = 600_000, executable = "openclaw", sandbox = null, relay = null, model = workerModel(), browserProfileDir = null, cdpPort = null }) {
     this.taskId = taskId;
     this.model = model;
     this.relay = relay;
@@ -270,9 +317,11 @@ export class OpenClawWorkerAdapter {
     this.sessionDir = sessionDir;
     this.stallMs = stallMs;
     this.executable = executable;
+    this.browserProfileDir = browserProfileDir ?? sandbox?.browserProfileDir ?? (sandbox?.specialistDir ? join(sandbox.specialistDir, "browser-profile") : null);
+    this.cdpPort = cdpPort ?? sandbox?.cdpPort ?? null;
   }
 
-  async start({ runId, prompt, reuseCompleted = true, budget = null, onUsage = null, onProgress = null, onEvents = null }) {
+  async start({ runId, prompt, reuseCompleted = true, budget = null, onUsage = null, onProgress = null, onEvents = null, onBrowserReady = null }) {
     const transcript = (afterSeq) => readTranscript({ homeDir: this.homeDir, sessionId: this.taskId, afterSeq });
     const earlier = transcript(0);
     if (reuseCompleted && earlier.events.length) {
@@ -294,16 +343,31 @@ export class OpenClawWorkerAdapter {
       securityArgs = probe.securityArgs;
     }
     ensurePrivateDirectorySync(this.sessionDir);
+    if (this.browserProfileDir) ensurePrivateDirectorySync(this.browserProfileDir);
+    const cdpPort = this.cdpPort ?? await allocateCdpPort(this.taskId);
     const grant = await this.relay.grant({ taskId: this.taskId, model: this.model, socket: Boolean(this.sandbox) });
     const configPath = join(this.sessionDir, "openclaw-task-config.json");
     const relay = { token: grant.token, baseUrl: grant.socket ? `http://127.0.0.1:${RELAY_PORT_IN_CONTAINER}/relay` : grant.baseUrl };
-    await writeFile(configPath, JSON.stringify(openClawTaskConfig({ taskId: this.taskId, workspacePath: this.workspacePath, searchPlugin: searchPluginPath(this.sandbox), relay, model: this.model })), { mode: 0o600 });
+    await writeFile(configPath, JSON.stringify(openClawTaskConfig({
+      taskId: this.taskId,
+      workspacePath: this.workspacePath,
+      searchPlugin: searchPluginPath(this.sandbox),
+      relay,
+      model: this.model,
+      cdpPort,
+      browserProfileDir: this.browserProfileDir,
+    })), { mode: 0o600 });
     if (grant.socket) await writeFile(join(this.sessionDir, "relay-forward.mjs"), FORWARDER, { mode: 0o600 });
     ensurePrivateDirectorySync(this.homeDir);
     if (this.sandbox) await removeTaskContainers(this.taskId);
     const containerName = `kenwise-openclaw-${runId.slice(0, 12)}-${randomBytes(3).toString("hex")}`;
+    const sandboxForRun = this.sandbox ? {
+      ...this.sandbox,
+      cdpPort,
+      ...(this.browserProfileDir ? { browserProfileDir: this.browserProfileDir } : {}),
+    } : null;
     const { command, args } = openClawCommand({
-      containerName, executable: this.executable, sandbox: this.sandbox, workspacePath: this.workspacePath, sessionDir: this.sessionDir, homeDir: this.homeDir, runId, taskId: this.taskId, relaySocket: grant.socket,
+      containerName, executable: this.executable, sandbox: sandboxForRun, workspacePath: this.workspacePath, sessionDir: this.sessionDir, homeDir: this.homeDir, runId, taskId: this.taskId, relaySocket: grant.socket,
       files, initArgs, securityArgs,
       args: ["agent", "--local", "--agent", "ev-worker", "--session-id", this.taskId, "--message", prompt, "--json", "--timeout", String(OPENCLAW_TURN_SECONDS)]
     });
@@ -313,7 +377,8 @@ export class OpenClawWorkerAdapter {
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32"
     });
-    const run = { runId, child, stopped: false, budgetExceeded: null, taskId: this.taskId, sandboxed: Boolean(this.sandbox), containerName };
+    const run = { runId, child, stopped: false, budgetExceeded: null, taskId: this.taskId, sandboxed: Boolean(this.sandbox), containerName, cdpPort, browserProfileDir: this.browserProfileDir };
+    try { onBrowserReady?.({ cdpPort, cdpHost: "127.0.0.1", browserProfileDir: this.browserProfileDir }); } catch {}
     let stdout = "";
     let stdoutOverflow = false;
     const stderr = new TailBuffer();

@@ -80,6 +80,11 @@
       "audio",
       "video",
       "file"
+    ],
+    "MandateStatus": [
+      "active",
+      "revoked",
+      "expired"
     ]
   },
   "models": {
@@ -340,6 +345,60 @@
         "preferredForWorkers": "boolean",
         "brainFallback": "boolean",
         "authHint": "string?"
+      }
+    },
+    "StandingMandate": {
+      "required": ["mandateId", "title", "kind", "maxRunsPerWindow", "windowMs", "spentUsd", "status", "createdAt"],
+      "fields": {
+        "mandateId": "string",
+        "title": "string",
+        "description": "string?",
+        "kind": "string",
+        "agentId": "string?",
+        "scopePrefix": "string?",
+        "maxRunsPerWindow": "int",
+        "windowMs": "int",
+        "maxSpendUsd": "number?",
+        "spentUsd": "number",
+        "status": "MandateStatus",
+        "expiresAt": "string?",
+        "createdAt": "string",
+        "revokedAt": "string?"
+      }
+    },
+    "MandateAuditEntry": {
+      "required": ["auditId", "mandateId", "kind", "spendUsd", "outcome", "at"],
+      "fields": {
+        "auditId": "string",
+        "mandateId": "string",
+        "approvalId": "string?",
+        "agentId": "string?",
+        "kind": "string",
+        "targetPath": "string?",
+        "spendUsd": "number",
+        "outcome": "string",
+        "at": "string"
+      }
+    },
+    "EnvironmentInfo": {
+      "required": ["environmentId", "name", "place", "protocolVersion", "version", "wsPath", "nodeWsPath"],
+      "fields": {
+        "environmentId": "string",
+        "name": "string",
+        "place": "string",
+        "protocolVersion": "string",
+        "version": "string",
+        "wsPath": "string",
+        "nodeWsPath": "string",
+        "relayUrl": "string?"
+      }
+    },
+    "WsTicketResponse": {
+      "required": ["ticket", "expiresAt", "wsPath"],
+      "fields": {
+        "ticket": "string",
+        "expiresAt": "string",
+        "wsPath": "string"
       }
     }
   }

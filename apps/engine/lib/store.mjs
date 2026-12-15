@@ -479,6 +479,39 @@ CREATE TABLE IF NOT EXISTS approvals (
 );
 CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, created_at);
 
+-- Tier 2 Scoped Standing Mandates (recurring scoped permissions with rate/spend caps & audit trail).
+CREATE TABLE IF NOT EXISTS standing_mandates (
+  mandate_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL CHECK (kind IN ('file_patch', 'node_file_patch', 'external_action', '*')),
+  agent_id TEXT,
+  scope_prefix TEXT,
+  max_runs_per_window INTEGER NOT NULL DEFAULT 10 CHECK (max_runs_per_window >= 1),
+  window_ms INTEGER NOT NULL DEFAULT 3600000 CHECK (window_ms >= 1000),
+  max_spend_usd REAL CHECK (max_spend_usd IS NULL OR max_spend_usd >= 0),
+  spent_usd REAL NOT NULL DEFAULT 0 CHECK (spent_usd >= 0),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'expired')),
+  expires_at TEXT,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS standing_mandates_status ON standing_mandates (status, kind);
+
+CREATE TABLE IF NOT EXISTS mandate_audit_log (
+  audit_id TEXT PRIMARY KEY,
+  mandate_id TEXT NOT NULL REFERENCES standing_mandates(mandate_id),
+  approval_id TEXT,
+  agent_id TEXT,
+  kind TEXT NOT NULL,
+  target_path TEXT,
+  spend_usd REAL NOT NULL DEFAULT 0,
+  outcome TEXT NOT NULL,
+  detail_json TEXT NOT NULL DEFAULT '{}',
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mandate_audit_mandate_at ON mandate_audit_log (mandate_id, at DESC);
+
 -- Paired execution nodes and routed node tasks (TLA+ NoRunningOnOfflineNode & TaskAtMostOnce).
 CREATE TABLE IF NOT EXISTS nodes (
   node_id TEXT PRIMARY KEY,

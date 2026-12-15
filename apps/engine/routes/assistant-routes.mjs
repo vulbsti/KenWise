@@ -17,6 +17,19 @@ export function createStreamHub({
   const streams = new Set();
   const rawStreams = new Set();
   const workConversation = new Map();
+  let wsHub = null;
+  let browserLiveLookup = null;
+
+  function enrichLive(taskId) {
+    const base = assistantSupervisor.live(taskId);
+    const browser = typeof browserLiveLookup === "function" ? browserLiveLookup(taskId) : null;
+    if (!browser) return base;
+    return {
+      ...base,
+      ...(browser.liveViewUrl && !base.liveViewUrl ? { liveViewUrl: browser.liveViewUrl } : {}),
+      ...(browser.browserUrl && !base.browserUrl ? { browserUrl: browser.browserUrl } : {}),
+    };
+  }
 
   function publicTask(task) {
     if (!task) return null;
@@ -38,7 +51,7 @@ export function createStreamHub({
       parentTaskId: task.input?.metadata?.parentTaskId ?? null,
       model: task.input?.metadata?.model ?? null,
       agentId: task.input?.metadata?.agentId ?? null,
-      live: assistantSupervisor.live(task.taskId),
+      live: enrichLive(task.taskId),
       reviews: task.history
         .filter((event) => event.type === "review")
         .map(({ round, verdict, summary, missing }) => ({ round, verdict, summary, missing })),
@@ -147,7 +160,7 @@ export function createStreamHub({
       const task = await assistantSupervisor.getTask(workId).catch(() => null);
       if (isConversationWork(task, conversationId)) tasks.push(streamedTask(task));
     }
-    const live = [...liveIds].filter((id) => !workIds.has(id)).map((id) => assistantSupervisor.live(id));
+    const live = [...liveIds].filter((id) => !workIds.has(id)).map((id) => enrichLive(id));
     const seq = events.at(-1).seq;
     const heldChanged = events.some((event) => event.type === "held" && event.conversationId === conversationId);
     const approvalsChanged = events.some((event) => event.type === "approval");
@@ -259,10 +272,23 @@ export function createStreamHub({
     streamedTask,
     publicMessage,
     publicConversation,
+    streamSnapshot,
+    streamChange,
     openStream,
-    emitDelta: (conversationId, payload) => broadcast(conversationId, "assistant_delta", payload),
-    emitToolStatus: (conversationId, payload) => broadcast(conversationId, "tool_status", payload),
-    emitActionCard: (conversationId, card) => broadcast(conversationId || "*", "action_card", { card }),
+    setWsHub: (hub) => { wsHub = hub; },
+    setBrowserLiveLookup: (fn) => { browserLiveLookup = fn; },
+    emitDelta: (conversationId, payload) => {
+      broadcast(conversationId, "assistant_delta", payload);
+      wsHub?.broadcastDelta(payload, { conversationId });
+    },
+    emitToolStatus: (conversationId, payload) => {
+      broadcast(conversationId, "tool_status", payload);
+      wsHub?.broadcastToolStatus(payload, { conversationId });
+    },
+    emitActionCard: (conversationId, card) => {
+      broadcast(conversationId || "*", "action_card", { card });
+      wsHub?.broadcastActionCard(card, { conversationId: conversationId || "*" });
+    },
     registerRaw: (entry) => rawStreams.add(entry),
     unregisterRaw: (entry) => rawStreams.delete(entry),
     closeAll: () => {
@@ -282,6 +308,7 @@ export function createAssistantRoutes({
   attachments,
   streamHub,
   drainInbox,
+  liveBrowserViewer = null,
 }) {
   const filesView = async () => files.view({
     runtime: files.contained ? await containerProblem(containerCli()) : null,
@@ -361,6 +388,16 @@ export function createAssistantRoutes({
           .filter((task) => task.revision > after && (task.input?.metadata?.conversationId ?? "default") === conversationId)
           .map(streamHub.publicTask),
       });
+    }
+
+    const browserMatch = /^\/api\/assistant\/tasks\/([^/]+)\/browser-(view|stream|input|status)$/.exec(pathname);
+    if (browserMatch && liveBrowserViewer) {
+      const taskId = decodeURIComponent(browserMatch[1]);
+      const action = browserMatch[2];
+      if ((action === "input" && method === "POST") || (action !== "input" && method === "GET")) {
+        const body = action === "input" ? await readJson(request).catch(() => ({})) : undefined;
+        return liveBrowserViewer.handleHttpRequest(request, response, { taskId, action, body });
+      }
     }
 
     if (method === "GET" && /^\/api\/assistant\/tasks\/[^/]+\/steps$/.test(pathname)) {

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="KenWise">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141e33" />
+      <stop offset="55%" stop-color="#0d1424" />
+      <stop offset="100%" stop-color="#090d18" />
+    </linearGradient>
+    <linearGradient id="border" x1="32" y1="12" x2="224" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.42" />
+      <stop offset="50%" stop-color="#94a3b8" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.28" />
+    </linearGradient>
+    <radialGradient id="aura" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#0ea5e9" stop-opacity="0.1" />
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="kGrad" x1="82" y1="68" x2="178" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f0f9ff" />
+      <stop offset="48%" stop-color="#7dd3fc" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+    <radialGradient id="orbGrad" cx="38%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#f0f9ff" />
+      <stop offset="45%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </radialGradient>
+  </defs>
+
+  <!-- Dark slate rounded square -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bg)" stroke="url(#border)" stroke-width="2.5" />
+
+  <!-- Luminous ambient orb glow -->
+  <circle cx="128" cy="124" r="96" fill="url(#aura)" />
+
+  <!-- Subtle orbital ring -->
+  <circle cx="128" cy="128" r="78" fill="none" stroke="#38bdf8" stroke-opacity="0.24" stroke-width="4" />
+
+  <!-- Geometric K mark -->
+  <g fill="none" stroke="url(#kGrad)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="88" y1="74" x2="88" y2="182" />
+    <line x1="92" y1="132" x2="160" y2="76" />
+    <line x1="116" y1="114" x2="166" y2="182" />
+  </g>
+
+  <!-- Luminous sky-blue satellite orb -->
+  <circle cx="182" cy="74" r="19" fill="#38bdf8" fill-opacity="0.22" />
+  <circle cx="182" cy="74" r="11" fill="url(#orbGrad)" />
+</svg>

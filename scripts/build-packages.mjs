@@ -177,7 +177,25 @@ function buildDesktopDeb() {
     cpSync(join(root, "apps", "desktop", name), join(optRoot, "apps", "desktop", name));
   }
   cpSync(join(root, "apps", "desktop", "lib"), join(optRoot, "apps", "desktop", "lib"), { recursive: true });
+  if (existsSync(join(root, "apps", "desktop", "assets"))) {
+    cpSync(join(root, "apps", "desktop", "assets"), join(optRoot, "apps", "desktop", "assets"), { recursive: true });
+  }
   cpSync(electronDist, join(optRoot, "electron"), { recursive: true, verbatimSymlinks: true });
+
+  const svgIcon = join(root, "apps", "desktop", "assets", "kenwise.svg");
+  const pngIcon = join(root, "apps", "desktop", "assets", "kenwise.png");
+  if (existsSync(svgIcon)) {
+    const dest = join(stage, "usr", "share", "icons", "hicolor", "scalable", "apps", "kenwise.svg");
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(svgIcon, dest);
+    chmodSync(dest, 0o644);
+  }
+  if (existsSync(pngIcon)) {
+    const dest = join(stage, "usr", "share", "icons", "hicolor", "256x256", "apps", "kenwise.png");
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(pngIcon, dest);
+    chmodSync(dest, 0o644);
+  }
 
   writeFile(
     join(stage, "usr", "bin", "kenwise-desktop"),
@@ -202,14 +220,18 @@ exec "$ELECTRON" "$APP_ROOT/apps/desktop" "\${EXTRA_ARGS[@]}" "$@"
   writeFile(
     join(stage, "usr", "share", "applications", "kenwise.desktop"),
     `[Desktop Entry]
+Version=1.0
 Name=KenWise
+GenericName=Personal Chief-of-Staff
 Comment=Personal Chief-of-Staff AI Assistant
 Exec=/usr/bin/kenwise-desktop %u
+Icon=kenwise
 Terminal=false
 Type=Application
-Categories=Utility;Office;Development;
+Categories=Utility;
 MimeType=x-scheme-handler/kenwise;
 StartupWMClass=KenWise
+StartupNotify=true
 `,
     0o644
   );
@@ -241,6 +263,9 @@ if command -v update-alternatives >/dev/null 2>&1; then
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
 fi
 `,
     0o755

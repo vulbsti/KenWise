@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, setAuthMissingHandler } from "../lib/api";
-import { KenWiseStreamClient } from "../lib/sse";
+import { KenWiseTransportClient } from "../lib/ws";
 import type {
   ActionCardRecord,
   ApprovalCard,
@@ -236,7 +236,7 @@ export function useKenWiseStore() {
     setMessagesMap(new Map());
     setTasksMap(new Map());
 
-    const client = new KenWiseStreamClient(conversationId, {
+    const client = new KenWiseTransportClient(conversationId, {
       onStatus: (st) => {
         setConnectionState(st);
         if (st === "live") setAuthMissing(false);

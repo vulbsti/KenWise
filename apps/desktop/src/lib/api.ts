@@ -10,6 +10,7 @@ import type {
   HarnessesView,
   LimitPolicyView,
   LookSettings,
+  MandateAuditEntry,
   MemoryFileResponse,
   MemoryFileSummary,
   PairedClient,
@@ -20,6 +21,7 @@ import type {
   SetupConnection,
   SetupProvider,
   SpecialistView,
+  StandingMandate,
   TaskLiveState,
   TaskRecord,
   TaskStep,
@@ -247,6 +249,35 @@ export const api = {
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
       { method: "POST", body: JSON.stringify({ decision, note }) },
     );
+  },
+  listMandates(status?: string) {
+    const q = status ? `?status=${encodeURIComponent(status)}` : "";
+    return request<{ mandates: StandingMandate[] }>(`/api/v1/mandates${q}`);
+  },
+  createMandate(payload: {
+    title: string;
+    description?: string;
+    kind: string;
+    agentId?: string;
+    scopePrefix?: string;
+    maxRunsPerWindow?: number;
+    windowMs?: number;
+    maxSpendUsd?: number;
+    expiresAt?: string;
+  }) {
+    return request<{ mandate: StandingMandate }>("/api/v1/mandates", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  revokeMandate(mandateId: string, reason?: string) {
+    return request<{ mandate: StandingMandate }>(`/api/v1/mandates/${encodeURIComponent(mandateId)}/revoke`, {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
+  },
+  getMandateAudit(mandateId: string) {
+    return request<{ entries: MandateAuditEntry[] }>(`/api/v1/mandates/${encodeURIComponent(mandateId)}/audit`);
   },
   listNodes() {
     return request<{ nodes: PairedNodeView[] }>("/api/v1/nodes");

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, resolve } from "node:path";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadDotEnv } from "./lib/env.mjs";
 import { openStore } from "./lib/store.mjs";
@@ -24,6 +24,10 @@ import { ActiveMemory, ActiveMemoryConsolidator } from "./lib/active-memory.mjs"
 import { EmbeddingClient } from "./lib/embeddings.mjs";
 import { DeepArchive } from "./lib/deep-archive.mjs";
 import { ArchiveRetriever, BackgroundScout } from "./lib/archive-retriever.mjs";
+import { EpisodeChunker } from "./lib/episode-chunker.mjs";
+import { LiveBrowserViewer } from "./lib/live-browser-viewer.mjs";
+import { KenWiseWsHub, WebSocketTicketStore, environmentDiscoveryPayload } from "./lib/ws-hub.mjs";
+import { EngineRelayClient } from "./lib/relay-tunnel.mjs";
 import { ProactiveScheduler } from "./lib/scheduler.mjs";
 import { ProjectStore } from "./lib/projects.mjs";
 import { AttachmentStore } from "./lib/attachments.mjs";
@@ -212,6 +216,17 @@ const agentRegistry = new AgentRegistry({ store, agentsRoot: join(dataRoot, "age
 const projects = new ProjectStore({ store, activeMemory });
 const attachments = new AttachmentStore({ store, mediaRoot: join(dataRoot, "media"), ensureArchive });
 const consolidator = new ActiveMemoryConsolidator({ activeMemory, ensureArchive, agentRegistry });
+const episodeChunker = new EpisodeChunker({ ensureArchive });
+const liveBrowserViewer = new LiveBrowserViewer();
+
+let environmentId = store.setting("environmentId");
+if (!environmentId || typeof environmentId !== "string") {
+  environmentId = `env-${randomUUID().slice(0, 12)}`;
+  store.saveSetting("environmentId", environmentId);
+}
+const wsTickets = new WebSocketTicketStore();
+let wsHub = null;
+let relayClient = null;
 
 const held = new Map();
 const config = {
@@ -337,6 +352,7 @@ const assistantWorkers = new AssistantWorkerService({
   harnesses,
   mcpServer,
   mcpUrl: () => `http://${config.host}:${config.port}/mcp/v1`,
+  liveBrowserViewer,
 });
 
 async function filesChanged(grant, how) {
@@ -601,6 +617,9 @@ async function handleItem(item) {
   if (archiveReady?.backgroundScout) {
     archiveReady.backgroundScout.notify({ conversationId, message: message.content });
   }
+  if (!committed?.didForget && archiveReady) {
+    episodeChunker.kick({ trigger: "turn" });
+  }
 }
 
 const inboxTimers = new Map();
@@ -676,6 +695,94 @@ streamHub = createStreamHub({
   files,
   held,
 });
+streamHub.setBrowserLiveLookup((taskId) => assistantWorkers.browserLiveState(taskId));
+
+wsHub = new KenWiseWsHub({
+  environmentId,
+  tickets: wsTickets,
+  nodeManager,
+  approvals,
+  authenticateClient: (req) => {
+    if (carriesToken(req, daemonToken.token)) return { subject: "daemon", kind: "client" };
+    const presented = extractRequestToken(req);
+    const client = presented ? clientTokens.verifyClientToken(presented) : null;
+    return client ? { subject: client.clientId, kind: "client" } : null;
+  },
+  authenticateNode: (req, nodeId) => {
+    const token = bearerToken(req);
+    return Boolean(nodeId && token && nodeManager.verifyNodeToken(nodeId, token));
+  },
+  checkOrigin: (req) => localRequestRejection({
+    host: req.headers.host,
+    origin: req.headers.origin,
+    forwardedHost: req.headers["x-forwarded-host"],
+    forwardedProto: req.headers["x-forwarded-proto"],
+    port: config.port,
+    place: files.place,
+    allowedOrigins: config.allowedOrigins,
+  }),
+  getSnapshot: async (conversationId) => {
+    const snap = await streamHub.streamSnapshot(conversationId || "default");
+    return snap.data;
+  },
+  rpcHandlers: {
+    health: async () => ({ ok: true, version: "0.2.0", place: files.place, environmentId, protocolVersion: "1.0.0" }),
+    list_approvals: async (params = {}) => ({ approvals: approvals.list({ status: params.status ?? null, limit: params.limit ?? 100 }) }),
+    decide_approval: async (params = {}) => approvals.decide(params.approvalId, { decision: params.decision, note: params.note ?? null }),
+    list_mandates: async (params = {}) => ({ mandates: approvals.listMandates({ status: params.status ?? null, limit: params.limit ?? 100 }) }),
+    revoke_mandate: async (params = {}) => ({ mandate: approvals.revokeMandate(params.mandateId, { reason: params.reason ?? null }) }),
+    list_nodes: async () => ({ nodes: nodeManager.listNodes() }),
+    list_projects: async () => ({ projects: projects.list() }),
+    list_schedules: async () => ({ schedules: scheduler.listSchedules() }),
+    list_agents: async () => ({ agents: agentRegistry.list() }),
+    send_message: async (params = {}) => {
+      const clientMessageId = String(params.clientMessageId ?? `ws-${randomUUID().slice(0, 12)}`);
+      const conversationId = String(params.conversationId ?? "default");
+      const text = String(params.text ?? "").trim();
+      if (!text || text.length > 8000) throw Object.assign(new Error("text must be 1-8000 characters"), { code: "INVALID_MESSAGE" });
+      const { message, replayed } = store.receive({ conversationId, clientMessageId, text });
+      void drainInbox(conversationId);
+      return { replayed, message: streamHub.publicMessage(message) };
+    },
+  },
+});
+streamHub.setWsHub(wsHub);
+
+// Push store mutations to connected /ws/v1 clients using per-conversation incremental change computation.
+let wsStoreSeq = store.lastSeq();
+let wsPumpRunning = false;
+let wsPumpAgain = false;
+async function pumpWsChanges() {
+  if (wsPumpRunning) { wsPumpAgain = true; return; }
+  wsPumpRunning = true;
+  try {
+    do {
+      wsPumpAgain = false;
+      const latest = store.lastSeq();
+      if (latest <= wsStoreSeq) break;
+      const convIds = wsHub.activeConversations ? wsHub.activeConversations() : new Set(["default"]);
+      const prev = wsStoreSeq;
+      wsStoreSeq = latest;
+      for (const convId of convIds) {
+        const change = await streamHub.streamChange(convId, prev).catch(() => null);
+        if (change?.data) wsHub.broadcastChange(change.data, { conversationId: convId });
+      }
+      // Also push any newly dispatched running node tasks over /ws/node/v1.
+      const events = store.eventsAfter(prev);
+      for (const ev of events) {
+        if (ev.type === "node_task" && ev.data?.status === "running" && ev.data?.nodeId && ev.data?.taskId) {
+          if (wsHub.isNodeConnected(ev.data.nodeId)) {
+            const task = nodeManager.getTask(ev.data.taskId);
+            if (task && task.status === "running") wsHub.pushTaskToNode(ev.data.nodeId, task);
+          }
+        }
+      }
+    } while (wsPumpAgain && !stopping);
+  } finally {
+    wsPumpRunning = false;
+  }
+}
+store.onChange(() => { if (!stopping) void pumpWsChanges(); });
 
 const routeHandlers = [
   createMemoryRoutes({ activeMemory, ensureArchive, consolidator }),
@@ -690,6 +797,7 @@ const routeHandlers = [
     projects,
     attachments,
     streamHub,
+    wsHub,
   }),
   createAccountsRoutes({ store, connections, signIns }),
   createAssistantRoutes({
@@ -702,12 +810,49 @@ const routeHandlers = [
     attachments,
     streamHub,
     drainInbox,
+    liveBrowserViewer,
   }),
 ];
 
 async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/health") {
-    return json(response, 200, { ok: true, version: "0.2.0", place: files.place, protocolVersion: "1.0.0" });
+    return json(response, 200, {
+      ok: true,
+      version: "0.2.0",
+      place: files.place,
+      environmentId,
+      protocolVersion: "1.0.0",
+      ws: wsHub.stats(),
+    });
+  }
+  if (request.method === "POST" && url.pathname === "/api/auth/websocket-ticket") {
+    const body = await readJson(request).catch(() => ({}));
+    const kind = body?.kind === "node" ? "node" : "client";
+    let subject = "daemon";
+    let nodeId = null;
+    if (kind === "node") {
+      nodeId = String(body?.nodeId ?? "").trim();
+      const token = bearerToken(request);
+      if (!nodeId || !nodeManager.verifyNodeToken(nodeId, token)) {
+        return json(response, 401, { error: "Valid node token is required", code: "NODE_UNAUTHORIZED" });
+      }
+      subject = `node:${nodeId}`;
+    } else {
+      const presented = extractRequestToken(request);
+      const client = presented && !tokenMatches(daemonToken.token, presented) ? clientTokens.verifyClientToken(presented) : null;
+      subject = client ? client.clientId : "daemon";
+    }
+    const issued = wsTickets.issue({
+      subject,
+      kind,
+      conversationId: body?.conversationId ?? null,
+      nodeId,
+    });
+    return json(response, 201, {
+      ticket: issued.ticket,
+      expiresAt: issued.expiresAt,
+      wsPath: kind === "node" ? "/ws/node/v1" : "/ws/v1",
+    });
   }
   for (const handler of routeHandlers) {
     const handled = await handler(request, response, url);
@@ -733,7 +878,7 @@ const CONTENT_TYPES = {
   ".map": "application/json; charset=utf-8",
 };
 
-const HTML_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+const HTML_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 const HEADLESS_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>KenWise Engine</title>
@@ -840,6 +985,11 @@ const CODED_STATUS = {
   APPROVAL_CONFLICT: 409,
   APPROVAL_NOT_APPROVED: 409,
   INVALID_DECISION: 400,
+  MANDATE_NOT_FOUND: 404,
+  INVALID_MANDATE: 400,
+  INVALID_NAVIGATION_URL: 400,
+  BROWSER_VIEW_NOT_FOUND: 404,
+  EMBEDDING_MEDIA_UNSUPPORTED: 415,
 };
 
 const server = createServer(async (request, response) => {
@@ -884,6 +1034,16 @@ const server = createServer(async (request, response) => {
       return response.end();
     }
 
+    if (url.pathname === "/.well-known/kenwise/environment" && request.method === "GET") {
+      return json(response, 200, environmentDiscoveryPayload({
+        environmentId,
+        name: process.env.KENWISE_ENV_NAME || hostname(),
+        place: files.place,
+        version: "0.2.0",
+        relayUrl: process.env.KENWISE_RELAY_URL || null,
+      }));
+    }
+
     if (url.pathname === "/mcp/v1" && request.method === "POST") {
       const token = bearerToken(request);
       const scope = mcpServer.authenticateToken(token)
@@ -899,7 +1059,8 @@ const server = createServer(async (request, response) => {
     }
 
     const isPublicPairingExchange = request.method === "POST" && url.pathname === "/api/v1/clients/exchange";
-    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !isPublicPairingExchange && !isAuthenticatedUser()) {
+    const isNodeWsTicket = request.method === "POST" && url.pathname === "/api/auth/websocket-ticket" && Boolean(bearerToken(request)?.startsWith("kwn_"));
+    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !isPublicPairingExchange && !isNodeWsTicket && !isAuthenticatedUser()) {
       const scopedNodeId = nodeScopedRouteNodeId(request.method, url.pathname);
       if (!scopedNodeId || !nodeManager.verifyNodeToken(scopedNodeId, bearerToken(request))) {
         return json(response, 401, {
@@ -926,9 +1087,22 @@ const server = createServer(async (request, response) => {
   }
 });
 
+wsHub.attach(server);
+
 server.listen(config.port, config.host, async () => {
   console.log(`KenWise: http://${config.host}:${config.port}/?token=${daemonToken.token}`);
   console.log(`Place: ${files.place}${files.contained ? "" : " (agents run without a container: EV_OPENCLAW_SANDBOX=host)"}`);
+  if (process.env.KENWISE_RELAY_URL) {
+    relayClient = new EngineRelayClient({
+      relayUrl: process.env.KENWISE_RELAY_URL,
+      environmentId,
+      relayToken: process.env.KENWISE_RELAY_TOKEN || "",
+      localEngineUrl: `http://${config.host}:${config.port}`,
+      log: (msg) => console.log(`[relay] ${msg}`),
+      logError: (msg) => console.error(`[relay] ${msg}`),
+    });
+    void relayClient.start().catch((error) => console.error(`[relay] Could not connect to relay: ${error.message}`));
+  }
   if (files.contained) {
     void containerProblem(containerCli()).then((problem) => {
       if (problem) console.log(`Agents cannot start yet: ${problem}`);
@@ -945,7 +1119,11 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     archiveIdleTimer = null;
     scheduler.stop();
     consolidator.stop();
+    episodeChunker.stop();
     nodeManager.stop();
+    await relayClient?.stop().catch(() => {});
+    liveBrowserViewer.closeAll();
+    wsHub.closeAll();
     streamHub.closeAll();
     await assistantWorkers.shutdown().catch((error) => console.error(`Worker shutdown failed: ${error.message}`));
     if (archivePromise) {

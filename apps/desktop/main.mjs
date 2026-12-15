@@ -373,10 +373,19 @@ function updateTray() {
   }
 }
 
+function loadAppIcon() {
+  const pngPath = join(desktopDir, "assets", "kenwise.png");
+  if (existsSync(pngPath)) {
+    const img = nativeImage.createFromPath(pngPath);
+    if (!img.isEmpty()) return img;
+  }
+  return nativeImage.createFromDataURL(TRAY_ICON_DATA_URL);
+}
+
 function setupTray() {
   if (tray) return;
   try {
-    const icon = nativeImage.createFromDataURL(TRAY_ICON_DATA_URL);
+    const icon = loadAppIcon().resize({ width: 22, height: 22 });
     tray = new Tray(icon);
     tray.on("click", () => focusMainWindow());
     updateTray();
@@ -731,12 +740,14 @@ function registerIpc() {
 }
 
 function createWindow(url) {
+  const icon = loadAppIcon();
   const win = new BrowserWindow({
     width: 1320,
     height: 860,
     minWidth: 820,
     minHeight: 560,
     title: "KenWise",
+    icon,
     backgroundColor: "#0b0d12",
     autoHideMenuBar: process.platform !== "darwin",
     webPreferences: {

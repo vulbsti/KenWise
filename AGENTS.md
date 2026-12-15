@@ -32,14 +32,16 @@ Run these before calling a change done. `npm run qa` and `npm run qa:arc` call r
 | --- | --- |
 | Vision & architecture specs | `docs/VISION.md`, `docs/architecture/` |
 | Shared protocol & codegen | `packages/protocol/` (`schema/`, `scripts/generate.mjs`, `generated/{ts,swift,kotlin}`) |
-| Headless Engine entry & API | `apps/engine/server.mjs` |
+| Headless Engine entry & routes | `apps/engine/server.mjs`, `apps/engine/routes/` |
 | Coordinator & tools | `apps/engine/lib/ev-main-agent.mjs`, `apps/engine/lib/ev-tools.mjs` |
 | Model skills | `apps/engine/skills/`, `apps/worker/skills/extended-task/SKILL.md` |
-| Worker supervisor & OpenClaw | `apps/engine/lib/assistant-supervisor.mjs`, `assistant-worker-service.mjs`, `openclaw-worker-adapter.mjs`, `docker/openclaw/Dockerfile` |
+| Worker supervisor, OpenClaw & CLI harnesses | `apps/engine/lib/assistant-supervisor.mjs`, `assistant-worker-service.mjs`, `openclaw-worker-adapter.mjs`, `cli-harness-runner.mjs`, `harnesses.mjs`, `docker/openclaw/Dockerfile` |
 | Quality reviewer | `apps/engine/lib/ev-quality-gate.mjs` |
-| Memory, portrait, threads | `apps/engine/lib/ev-memory.mjs`, `assistant-memory.mjs`, `portrait.mjs`, `threads.mjs` |
+| Two-plane memory & archive | `apps/engine/lib/active-memory.mjs`, `deep-archive.mjs`, `archive-retriever.mjs`, `embeddings.mjs`, `episode-chunker.mjs` |
+| Control plane, approvals, nodes, MCP & scheduler | `apps/engine/lib/agent-registry.mjs`, `approvals.mjs`, `node-manager.mjs`, `node-executor.mjs`, `mcp-server.mjs`, `scheduler.mjs`, `projects.mjs`, `attachments.mjs` |
+| Transport & remote relay | `apps/engine/lib/ws-codec.mjs`, `ws-hub.mjs`, `relay-tunnel.mjs`, `apps/engine/relay-server.mjs`, `apps/engine/node-client.mjs` |
 | Storage & search | `apps/engine/lib/store.mjs` |
-| Model routing, relay & accounts | `apps/engine/lib/ev-model.mjs`, `connections.mjs`, `model-routes.mjs`, `model-relay.mjs`, `model-guide.mjs`, `limit-decision.mjs` |
-| Places, files & grants | `apps/engine/lib/place.mjs`, `local-request-guard.mjs`, `daemon-token.mjs` |
-| Electron desktop app & UI | `apps/desktop/` (`main.mjs`, `preload.cjs`, `renderer/`) |
-| CLI & install | `bin/kenwise`, `install.sh` |
+| Model routing, relay & accounts | `apps/engine/lib/ev-model.mjs`, `connections.mjs`, `model-routes.mjs`, `model-relay.mjs`, `cli-brain-adapter.mjs` |
+| Places, files & auth | `apps/engine/lib/place.mjs`, `local-request-guard.mjs`, `daemon-token.mjs`, `client-tokens.mjs` |
+| Electron desktop app & React UI | `apps/desktop/` (`main.mjs`, `preload.cjs`, `launch.mjs`, `lib/`, `src/`) |
+| CLI, install & packaging | `bin/kenwise`, `install.sh`, `scripts/build-packages.mjs` |

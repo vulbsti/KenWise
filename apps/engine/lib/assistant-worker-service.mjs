@@ -90,6 +90,32 @@ function relativePath(value, field) {
   return value;
 }
 
+function extractBrowserUrl(events = []) {
+  let found = null;
+  for (const event of events) {
+    const message = event?.message;
+    if (event?.type !== "message" || message?.role !== "assistant") continue;
+    for (const part of message.content ?? []) {
+      if (part?.type !== "toolCall") continue;
+      const wrapped = part.name === "tool_call"
+        ? /(?:^|:)([a-z_]+)$/.exec(String(part.arguments?.id ?? ""))?.[1]
+        : null;
+      const name = wrapped ?? String(part.name ?? "");
+      if (name !== "browser") continue;
+      const args = wrapped ? (part.arguments?.args ?? {}) : (part.arguments ?? {});
+      const candidate = args.url ?? args.targetUrl;
+      if (typeof candidate !== "string" || !candidate.trim()) continue;
+      try {
+        const parsed = new URL(candidate.trim());
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          found = parsed.href;
+        }
+      } catch {}
+    }
+  }
+  return found;
+}
+
 function safeTaskId(taskId) {
   if (taskId === undefined) return `task-${randomUUID()}`;
   if (typeof taskId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(taskId)) {
@@ -163,7 +189,8 @@ export class AssistantWorkerService {
     agents = null,
     harnesses = null,
     mcpServer = null,
-    mcpUrl = null
+    mcpUrl = null,
+    liveBrowserViewer = null
   }) {
     if (!supervisor) throw codedError("INVALID_SERVICE", "supervisor is required");
     if (typeof workerRoot !== "string" || !workerRoot) throw codedError("INVALID_SERVICE", "workerRoot is required");
@@ -190,6 +217,7 @@ export class AssistantWorkerService {
     this.harnesses = harnesses;
     this.mcpServer = mcpServer;
     this.mcpUrl = typeof mcpUrl === "function" ? mcpUrl : () => mcpUrl;
+    this.liveBrowserViewer = liveBrowserViewer;
     this.specialistWaiters = new Map();
     this.activeRuns = new Map();
     this.reviewer = reviewer;
@@ -220,13 +248,16 @@ export class AssistantWorkerService {
       const agentId = task.input.metadata?.agentId ?? null;
       const specialist = agentId && this.agents ? this.agents.get(agentId) : null;
       const specialistDir = specialist?.archetype === "openclaw_specialist" ? specialist.dir : null;
+      const browserProfileDir = specialistDir ? join(specialistDir, "browser-profile") : null;
       return new OpenClawWorkerAdapter({
         taskId: task.taskId, workspacePath, sessionDir, stallMs: this.stallMs, homeDir: this._home(task.taskId), relay: this.relay,
+        ...(browserProfileDir ? { browserProfileDir } : {}),
         ...(this.models ? { model: this.models.forWork(task) } : {}),
         sandbox: this.openClawSandbox && {
           ...this.openClawSandbox,
           mountRoot: task.input.sharedWorkspace ? resolve(this.workspaceRoot, dirname(task.input.sharedWorkspace)) : workspacePath,
           ...(specialistDir ? { specialistDir } : {}),
+          ...(browserProfileDir ? { browserProfileDir } : {}),
           files: this.files ? () => this.files.forTask(task) : null
         }
       });
@@ -621,27 +652,69 @@ export class AssistantWorkerService {
     const maker = new StepMaker({ runId: runRow });
     active.maker = maker;
     const onEvents = (events) => {
+      const observedUrl = extractBrowserUrl(events);
+      if (observedUrl) active.browserUrl = observedUrl;
       const { done, running } = maker.add(events);
       const latest = running ?? done.at(-1);
       this._steps(active, done, latest && { text: latest.label, step: { id: latest.id, kind: latest.kind, startedAt: latest.startedAt, running: Boolean(running) }, model: maker.model });
       if (active.steering && !maker.isOpen(active.steering.waitFor)) this._steerStop(active);
     };
+    let registeredBrowser = false;
+    const registerBrowser = (cdpPort) => {
+      if (!this.liveBrowserViewer || !Number.isInteger(cdpPort) || cdpPort <= 0) return;
+      const info = this.liveBrowserViewer.registerTask(active.taskId, {
+        cdpPort,
+        targetLabel: active.task?.input?.metadata?.title ?? active.taskId,
+      });
+      registeredBrowser = true;
+      active.liveViewUrl = info?.liveViewPath ?? `/api/assistant/tasks/${encodeURIComponent(active.taskId)}/browser-view`;
+    };
     try {
       if (active.shutdownRequested || active.stopRequested) return { status: "stopped" };
       const budget = budgetOverride ?? this._remainingBudget(active, active.profile);
-      active.run = await active.adapter.start({ runId: active.runId, sessionId, prompt, reuseCompleted: reuseCompleted && !active.reuseBlocked, budget, onProgress, onEvents });
+      active.run = await active.adapter.start({
+        runId: active.runId,
+        sessionId,
+        prompt,
+        reuseCompleted: reuseCompleted && !active.reuseBlocked,
+        budget,
+        onProgress,
+        onEvents,
+        onBrowserReady: ({ cdpPort } = {}) => registerBrowser(cdpPort),
+      });
+      if (!registeredBrowser && active.run?.cdpPort) {
+        registerBrowser(active.run.cdpPort);
+      }
       if (active.run.child?.pid) {
         this.supervisor.openRun({ runId: runRow, taskId: active.taskId, pid: active.run.child.pid, container: active.run.sandboxed ? active.run.containerName : null });
         opened = true;
       }
       if (active.shutdownRequested || active.stopRequested) await active.adapter.stop(active.run);
-      if (active.isGeneral && !active.shutdownRequested && !active.stopRequested) await this._phase(active, phase);
+      if ((active.isGeneral || registeredBrowser) && !active.shutdownRequested && !active.stopRequested) await this._phase(active, phase);
       result = await active.run.completion;
       await waitForWorkerExit(active.run);
     } catch (error) {
       if (active.run) { await active.adapter.stop(active.run); await waitForWorkerExit(active.run); }
       throw error;
     } finally {
+      if (registeredBrowser) {
+        try { this.liveBrowserViewer?.unregisterTask(active.taskId); } catch {}
+        active.liveViewUrl = null;
+        if (active.lease && !active.stopRequested && !active.shutdownRequested) {
+          try {
+            this.supervisor.recordLive({
+              taskId: active.taskId,
+              runId: active.runId,
+              fencingToken: active.lease.fencingToken,
+              now: {
+                text: active.lastPhaseText ?? phase,
+                liveViewUrl: null,
+                ...(active.browserUrl ? { browserUrl: active.browserUrl } : {}),
+              },
+            });
+          } catch {}
+        }
+      }
       if (opened) { try { this.supervisor.endRun(runRow, result ? `${result.status}${result.code ? ` (${result.code})` : ""}` : "interrupted"); } catch {} }
       clearTimeout(active.nowTimer);
       active.nowTimer = null;
@@ -682,12 +755,32 @@ export class AssistantWorkerService {
     return this.supervisor.recordProgress({ taskId: active.taskId, runId: active.runId, fencingToken: active.lease.fencingToken, type, data });
   }
 
+  browserLiveState(taskId) {
+    const active = this.activeRuns.get(taskId);
+    const info = this.liveBrowserViewer?.getTaskInfo(taskId) ?? null;
+    return {
+      active: Boolean(info?.active),
+      liveViewUrl: active?.liveViewUrl ?? (info?.active ? info.liveViewPath : null),
+      browserUrl: active?.browserUrl ?? info?.url ?? null,
+    };
+  }
+
+  _liveNow(active, now) {
+    if (!now) return null;
+    return {
+      ...now,
+      ...(active.liveViewUrl ? { liveViewUrl: active.liveViewUrl } : {}),
+      ...(active.browserUrl ? { browserUrl: active.browserUrl } : {}),
+    };
+  }
+
   async _phase(active, text) {
     clearTimeout(active.nowTimer);
     active.nowTimer = null;
     active.pendingNow = null;
     active.nowAt = 0;
-    this.supervisor.recordLive({ taskId: active.taskId, runId: active.runId, fencingToken: active.lease.fencingToken, now: { text } });
+    active.lastPhaseText = text;
+    this.supervisor.recordLive({ taskId: active.taskId, runId: active.runId, fencingToken: active.lease.fencingToken, now: this._liveNow(active, { text }) });
   }
 
   _steps(active, steps = [], now = null) {
@@ -706,7 +799,7 @@ export class AssistantWorkerService {
       }
     }
     if (!stamped.length && !line) return;
-    try { this.supervisor.recordLive({ taskId: active.taskId, runId: active.runId, fencingToken: active.lease?.fencingToken, steps: stamped, now: line }); }
+    try { this.supervisor.recordLive({ taskId: active.taskId, runId: active.runId, fencingToken: active.lease?.fencingToken, steps: stamped, now: this._liveNow(active, line) }); }
     catch (error) { if (!["STALE_FENCING_TOKEN", "INVALID_TASK_TRANSITION", "TASK_NOT_FOUND"].includes(error.code)) throw error; }
   }
 

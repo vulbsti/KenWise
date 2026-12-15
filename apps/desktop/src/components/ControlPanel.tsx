@@ -37,6 +37,7 @@ import type {
   ScheduleKind,
   ScheduleRecord,
   SpecialistView,
+  StandingMandate,
   TaskRecord,
 } from "../types/api";
 
@@ -121,6 +122,57 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const [schedAgentId, setSchedAgentId] = useState("");
   const [schedProjectId, setSchedProjectId] = useState("");
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
+
+  // --- Tier-2 Standing Mandates state ---
+  const [mandates, setMandates] = useState<StandingMandate[]>([]);
+  const [showNewMandate, setShowNewMandate] = useState(false);
+  const [mandateTitle, setMandateTitle] = useState("");
+  const [mandateKind, setMandateKind] = useState("file_patch");
+  const [mandateScope, setMandateScope] = useState("");
+  const [mandateMaxRuns, setMandateMaxRuns] = useState("10");
+
+  const loadMandates = useCallback(async () => {
+    try {
+      const res = await api.listMandates();
+      setMandates(res.mandates ?? []);
+    } catch {
+      // ignore on older engines
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "approvals") void loadMandates();
+  }, [tab, loadMandates]);
+
+  const handleCreateMandate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mandateTitle.trim()) return;
+    try {
+      await api.createMandate({
+        title: mandateTitle.trim(),
+        kind: mandateKind,
+        scopePrefix: mandateScope.trim() || undefined,
+        maxRunsPerWindow: Math.max(1, Number(mandateMaxRuns) || 10),
+      });
+      setMandateTitle("");
+      setMandateScope("");
+      setShowNewMandate(false);
+      await loadMandates();
+      onStatus("Standing mandate created.");
+    } catch (err) {
+      onStatus(`Could not create mandate: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleRevokeMandate = async (mandateId: string) => {
+    try {
+      await api.revokeMandate(mandateId, "Revoked from Desktop");
+      await loadMandates();
+      onStatus("Standing mandate revoked immediately.");
+    } catch (err) {
+      onStatus(`Could not revoke mandate: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   const loadMemoryList = useCallback(async () => {
     try {
@@ -623,6 +675,84 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 ))}
                 {actionCards.length === 0 && (
                   <p className="kw-muted">No pending proactive briefs or action cards.</p>
+                )}
+              </div>
+            </section>
+
+            <section>
+              <div className="kw-section-title">
+                <span>Tier-2 Standing Mandates ({mandates.filter((m) => m.status === "active").length})</span>
+                <button type="button" className="kw-btn sm" onClick={() => setShowNewMandate((v) => !v)}>
+                  <Plus size={12} /> {showNewMandate ? "Close" : "New Mandate"}
+                </button>
+              </div>
+              {showNewMandate && (
+                <form className="kw-card kw-stack" onSubmit={handleCreateMandate} style={{ marginBottom: 10 }}>
+                  <input
+                    className="kw-input"
+                    value={mandateTitle}
+                    onChange={(e) => setMandateTitle(e.target.value)}
+                    placeholder="e.g. Auto-apply docs patches"
+                    required
+                  />
+                  <div className="kw-inline" style={{ gap: 8 }}>
+                    <select className="kw-input" value={mandateKind} onChange={(e) => setMandateKind(e.target.value)}>
+                      <option value="file_patch">Local File Patch</option>
+                      <option value="node_file_patch">Node File Patch</option>
+                      <option value="external_action">External Action</option>
+                    </select>
+                    <input
+                      className="kw-input"
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={mandateMaxRuns}
+                      onChange={(e) => setMandateMaxRuns(e.target.value)}
+                      placeholder="Max runs/hr"
+                      style={{ width: 110 }}
+                    />
+                  </div>
+                  <input
+                    className="kw-input mono"
+                    value={mandateScope}
+                    onChange={(e) => setMandateScope(e.target.value)}
+                    placeholder="Scope prefix (e.g. /home/user/proj/docs or email:draft)"
+                  />
+                  <div className="kw-card-acts">
+                    <button type="submit" className="kw-btn primary sm">
+                      <Check size={12} /> Grant Standing Mandate
+                    </button>
+                  </div>
+                </form>
+              )}
+              <div className="kw-stack">
+                {mandates.map((m) => (
+                  <article key={m.mandateId} className="kw-card">
+                    <div className="kw-card-hdr">
+                      <span className="kw-card-title">{m.title}</span>
+                      <span className={`kw-badge ${m.status === "active" ? "ok" : ""}`}>{m.status}</span>
+                    </div>
+                    <div className="kw-card-sub">
+                      {m.kind}
+                      {m.scopePrefix ? ` · scope: ${m.scopePrefix}` : ""}
+                      {` · cap: ${m.maxRunsPerWindow}/window`}
+                      {m.maxSpendUsd != null ? ` · $${m.spentUsd.toFixed(2)}/$${m.maxSpendUsd.toFixed(2)}` : ""}
+                    </div>
+                    {m.status === "active" && (
+                      <div className="kw-card-acts">
+                        <button
+                          type="button"
+                          className="kw-btn ghost sm"
+                          onClick={() => handleRevokeMandate(m.mandateId)}
+                        >
+                          <X size={12} /> Revoke Instantly
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                ))}
+                {mandates.length === 0 && (
+                  <p className="kw-muted">No standing mandates configured. Actions default to Tier-1 confirmation.</p>
                 )}
               </div>
             </section>
