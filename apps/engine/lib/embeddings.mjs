@@ -205,6 +205,7 @@ export class EmbeddingClient {
     localRuntime = null,
     env = process.env,
     autoProbe = true,
+    allowRemote = null,
     ollamaUrl = LOCAL_OLLAMA_URL,
     provider = null,
     fetchImpl = fetch,
@@ -218,6 +219,9 @@ export class EmbeddingClient {
     this.localRuntime = localRuntime;
     this.env = env;
     this.autoProbe = Boolean(autoProbe);
+    this.allowRemote = allowRemote === null
+      ? String(env?.KENWISE_EMBED_ALLOW_REMOTE ?? "").trim() === "1"
+      : Boolean(allowRemote);
     this.ollamaUrl = String(ollamaUrl || LOCAL_OLLAMA_URL).replace(/\/+$/, "");
     this.provider = provider;
     this.fetchImpl = fetchImpl;
@@ -307,7 +311,13 @@ export class EmbeddingClient {
       }
     } catch {}
 
-    // 2. Check connected OpenAI API key (connections store or env)
+    // 2. Remote embedding endpoints require explicit opt-in (`allowRemote: true` or `KENWISE_EMBED_ALLOW_REMOTE=1`).
+    // Having a chat provider API key must never silently send personal archive history to a remote embedding API.
+    if (!this.allowRemote) {
+      return null;
+    }
+
+    // 3. Opted-in remote OpenAI API key (connections store or env)
     const openAiKey = (await this.connections?.resolveApiKey?.("openai").catch(() => null)) || this.env?.OPENAI_API_KEY || null;
     if (openAiKey) {
       return {
@@ -319,7 +329,7 @@ export class EmbeddingClient {
       };
     }
 
-    // 3. Check connected Google / Gemini API key
+    // 4. Opted-in remote Google / Gemini API key
     const googleKey =
       (await this.connections?.resolveApiKey?.("google").catch(() => null)) ||
       this.env?.GEMINI_API_KEY ||
@@ -335,7 +345,7 @@ export class EmbeddingClient {
       };
     }
 
-    // 4. Graceful FTS-only fallback
+    // 5. Graceful FTS-only fallback
     return null;
   }
 
@@ -448,16 +458,24 @@ export class EmbeddingClient {
     throw codedError("EMBEDDING_FAILED", "Unrecognized embedding response format");
   }
 
+  async modelTag() {
+    const backend = await this.resolveBackend().catch(() => null);
+    if (!backend) return null;
+    return `${backend.kind}:${backend.model}`;
+  }
+
   async embedDocument({ title = "", text = "" } = {}) {
     const input = formatDocumentInput({ title, text });
     const [vec] = await this._callEndpoint([input], { mode: "document" });
-    return { ...toDualVectors(vec, this.dimensions), input };
+    const embModel = await this.modelTag();
+    return { ...toDualVectors(vec, this.dimensions), input, embModel };
   }
 
   async embedQuery(probe, { task = "search" } = {}) {
     const input = formatQueryInput(probe, { task });
     const [vec] = await this._callEndpoint([input], { mode: "query" });
-    return { ...toDualVectors(vec, this.dimensions), input };
+    const embModel = await this.modelTag();
+    return { ...toDualVectors(vec, this.dimensions), input, embModel };
   }
 
   async embedMedia({ mediaPath = null, mimeType = null, bytes = null, maxBytes = MAX_MEDIA_BYTES } = {}) {
@@ -472,6 +490,7 @@ export class EmbeddingClient {
       media: { mediaPath, mimeType: resolvedMime, bytes: buf, base64 },
     });
     const [vec] = await this._callEndpoint([mediaPayload], { mode: "media" });
-    return { ...toDualVectors(vec, this.dimensions), mimeType: resolvedMime, bytes: buf.length };
+    const embModel = await this.modelTag();
+    return { ...toDualVectors(vec, this.dimensions), mimeType: resolvedMime, bytes: buf.length, embModel };
   }
 }

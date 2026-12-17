@@ -105,6 +105,16 @@ Judgement, with a real model (`npm run qa`, scenario ids in `qa/scenarios/`):
 
 - One real run in docker: an agent reads a file in the home, cannot read ~/.ssh, cannot write outside its workspace, and writes a granted folder at its next step after the grant.
 
+## Task 16: Warm Adversarial Alignment Journeys
+
+Guarantees that hold under realistic multi-step lifecycles (not just cold empty databases): independent quality review against the person's literal words, crash recovery without specialist lock deadlocks, full-day reflection without truncating late corrections or clobbering user edits, warm-state forgetting across every copy including journals, and honest provenance/approval/locality boundaries.
+
+- ✓ **A-01** Reviewer independently sees the person's literal constraint AND live Active Memory changes made in another conversation after delegation.
+- ✓ **A-02** Crash restart mid-run reconciles stale specialist locks so the replacement run completes instead of deadlocking.
+- ✓ **A-03** Daily reflection never truncates late corrections, retries after outages, preserves concurrent user edits, and links superseded decisions.
+- ✓ **A-04** Forgetting after the archive is warm and a daily journal is compiled removes the secret synchronously from every supported API (including journals) and persists tombstones across restarts without storing plaintext.
+- ✓ **A-05** Honest boundaries: unquoted remember stays tentative, unsupported external approvals fail honestly, and chat API keys never silently opt archive history into remote embeddings.
+
 ## Task 3: One store with real ids
 
 Everything EV holds lives in one place and is linked: a message to the work it started, the work to its result, a memory to where it came from. Because of that, forgetting reaches every copy, a restart loses nothing, and a result can never be too large to keep.

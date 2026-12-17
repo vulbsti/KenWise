@@ -48,10 +48,11 @@ test("EmbeddingClient.embedMedia encodes real multimodal payloads for provider/G
     assert.equal(providerInput.base64, pngBytes.toString("base64"));
     assert.ok(Buffer.isBuffer(providerInput.bytes));
 
-    // 2) Google Gemini multimodal payload format
+    // 2) Google Gemini multimodal payload format (explicit remote opt-in)
     let googleBody = null;
     const googleClient = new EmbeddingClient({
       url: null,
+      allowRemote: true,
       env: { GEMINI_API_KEY: "test-gemini-key" },
       fetchImpl: async (url, init) => {
         if (String(url).endsWith("/api/tags")) throw new Error("no local ollama");
@@ -148,13 +149,14 @@ test("EmbeddingClient.embedMedia encodes real multimodal payloads for provider/G
   }
 });
 
-test("scripts/run-qa-memory.mjs --offline passes 100% of scenarios", () => {
+test("scripts/run-qa-memory.mjs --plumbing verifies deterministic archive plumbing without faking semantic eval", () => {
   const output = execFileSync(
     process.execPath,
-    [join(REPO_ROOT, "scripts", "run-qa-memory.mjs"), "--offline"],
+    [join(REPO_ROOT, "scripts", "run-qa-memory.mjs"), "--plumbing"],
     { cwd: REPO_ROOT, encoding: "utf8" }
   );
-  assert.match(output, /100\.0%.*PASSED/);
+  assert.match(output, /PLUMBING CHECK ONLY/);
+  assert.match(output, /Plumbing invariants: \d+\/\d+ \(OK\)/);
 });
 
 test("Tier 2 Scoped Standing Mandates enforce scope isolation, rate caps, spend caps, expiry, audit logging, and instant revoke", async () => {

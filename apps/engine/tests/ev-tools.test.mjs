@@ -34,7 +34,7 @@ test("remember commits immediately to ActiveMemory .md (<50ms), and forget casca
     assert.equal(remRes.path, "user.md");
     assert.ok(elapsedMs < 250, `remember took ${elapsedMs}ms`);
     assert.match(activeMemory.read("user.md").content, /4471/);
-    first.commit({ reply: "Noted." });
+    await first.commit({ reply: "Noted." });
 
     const second = turnOn(store, activeMemory, "forget my locker code, I shouldn't have told you", "m2");
     const { hits } = JSON.parse(await second.run("search", { query: "4471" }));
@@ -48,7 +48,7 @@ test("remember commits immediately to ActiveMemory .md (<50ms), and forget casca
     assert.ok(store.search("4471").length >= 1);
     assert.match(activeMemory.read("user.md").content, /4471/);
 
-    second.commit({ reply: "Done, it's gone." });
+    await second.commit({ reply: "Done, it's gone." });
 
     assert.deepEqual(store.search("4471"), []);
     assert.deepEqual(store.search("locker"), [], "the request that repeated it is erased too");
@@ -124,7 +124,7 @@ test("save_memory, read_memory, search_archive, node_task, manage_schedule, and 
     const schedRes = JSON.parse(await turn.run("manage_schedule", { action: "create", name: "Morning Brief", kind: "morning_brief", cron: "0 8 * * *" }));
     assert.equal(schedRes.schedule.scheduleId, "sched-1");
 
-    turn.commit({ reply: "All set." });
+    await turn.commit({ reply: "All set." });
   } finally {
     await deepArchive.close();
     store.close();

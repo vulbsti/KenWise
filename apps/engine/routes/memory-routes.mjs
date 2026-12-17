@@ -67,11 +67,7 @@ export function createMemoryRoutes({
         const compiled = await dailyCompiler.compilePendingDays({ includeToday: true });
         return json(response, 200, compiled);
       }
-      if (!consolidator) {
-        return json(response, 200, { processedEvents: 0, updatedFiles: [], changed: false });
-      }
-      const result = await consolidator.run({ force: true, trigger: "manual" });
-      return json(response, 200, result);
+      return json(response, 200, { compiledDays: [], skippedDays: [], errors: [], results: [] });
     }
 
     if (method === "GET" && pathname === "/api/v1/memory/embeddings/status") {
@@ -204,6 +200,13 @@ export function createMemoryRoutes({
           deepArchive,
           rationale: body.rationale ?? null,
         });
+        if (query) {
+          try { rawLogs?.eraseMatching?.({ queries: [query] }); } catch {}
+          try { dailyCompiler?.eraseMatching?.({ queries: [query] }); } catch {}
+          try { embeddingQueue?.eraseMatching?.({ queries: [query] }); } catch {}
+          try { ensureArchive?.purgePending?.([query]); } catch {}
+          try { ensureArchive?.addTombstones?.([query]); } catch {}
+        }
         return json(response, 200, result);
       }
       if (action === "write" || action === "save") {

@@ -824,21 +824,47 @@ export class ApprovalManager {
       return { approval: claim.approval, executed: false, replayed: true, executionResult: claim.executionResult };
     }
     if (claim.syncDone) {
-      return { approval: claim.approval, executed: true, replayed: false, executionResult: claim.executionResult };
+      return { approval: claim.approval, executed: true, executionState: "verified", replayed: false, executionResult: claim.executionResult };
     }
 
     let result;
-    try {
-      result = this.onExecute ? await this.onExecute(claim.approval, claim.payload) : { ok: true };
-    } catch (error) {
-      result = { ok: false, error: error?.message ?? String(error) };
+    if (!this.onExecute) {
+      result = {
+        ok: false,
+        state: "unsupported",
+        code: "UNSUPPORTED_EXECUTOR",
+        error: `No executor is configured for approval kind "${claim.approval.kind}"`,
+      };
+    } else {
+      try {
+        const raw = await this.onExecute(claim.approval, claim.payload);
+        result = raw && typeof raw === "object" ? raw : { ok: false, state: "unknown", error: "Executor returned no result" };
+      } catch (error) {
+        result = {
+          ok: false,
+          state: error?.code === "UNSUPPORTED_EXECUTOR" ? "unsupported" : "failed",
+          code: error?.code ?? "EXECUTION_FAILED",
+          error: error?.message ?? String(error),
+        };
+      }
     }
+
+    const ok = result.ok !== false
+      && result.state !== "unsupported"
+      && result.state !== "failed"
+      && result.state !== "queued_offline";
+    const executionState = result.state || (ok ? "verified" : "failed");
+    const persisted = { ...result, ok, state: executionState };
+
     const approval = this.store.tx(() => {
       this.store.db.prepare("UPDATE approvals SET execution_result_json = ? WHERE approval_id = ?")
-        .run(JSON.stringify(result ?? { ok: true }), approvalId);
-      this.store.event({ type: "approval", data: { approvalId, status: "approved", executed: true } });
+        .run(JSON.stringify(persisted), approvalId);
+      this.store.event({
+        type: "approval",
+        data: { approvalId, status: "approved", executed: ok, executionState },
+      });
       return mapApproval(this.store.db.prepare("SELECT * FROM approvals WHERE approval_id = ?").get(approvalId));
     });
-    return { approval, executed: true, replayed: false, executionResult: result };
+    return { approval, executed: ok, executionState, replayed: false, executionResult: persisted };
   }
 }

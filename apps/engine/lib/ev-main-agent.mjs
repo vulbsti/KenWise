@@ -129,11 +129,11 @@ export const TOOLS = [
     stop: { type: "boolean", description: "True to put this work on hold." },
     read_as: readAs
   }, ["task"]),
-  tool("remember", "Immediately save a concise fact, preference, goal, or agreement the person just stated into Active Memory (git-committed before this turn finishes). Avoid storing secrets unless explicitly asked.", {
-    text: string("One short sentence in the third person, such as \"Prefers metric units.\""),
-    quote: string("Their exact words in this message that it rests on."),
-    kind: { type: "string", enum: ["fact", "preference", "goal", "agreement"], description: "fact: who they are; preference: how they like things; goal: what they want to achieve; agreement: how they want KenWise to work with them." }
-  }, ["text"]),
+  tool("remember", "Immediately save a concise fact, preference, goal, or agreement the person just stated into Active Memory (git-committed before this turn finishes). Always supply their exact verbatim quote from this message—unquoted claims are held as tentative rather than written as truth. Avoid storing secrets unless explicitly asked.", {
+    text: string("One concise sentence capturing the truth plus its situation/scope when relevant."),
+    quote: string("Their exact words in this message that this rests on (required for Active Memory admission)."),
+    kind: { type: "string", enum: ["fact", "preference", "goal", "agreement"], description: "fact: who they are; preference: how they like things (with situation); goal: what they want to achieve; agreement: how they want KenWise to work with them." }
+  }, ["text", "quote"]),
   tool("forget", "Permanently erase items the person asked to forget across Active Memory, Deep Archive, messages, and imported sessions. Search first and name every matching id or memory path.", {
     ids: strings("Ids from search/read or Active Memory paths to erase.")
   }),

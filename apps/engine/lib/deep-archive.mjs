@@ -50,15 +50,26 @@ CREATE TABLE IF NOT EXISTS archive_items (
   media_path      TEXT,
   mime_type       TEXT,
   event_ids       UUID[] NOT NULL DEFAULT '{}',
+  source_ids      TEXT[] NOT NULL DEFAULT '{}',
+  slug            TEXT,
+  supersedes_id   UUID,
+  superseded_by   UUID,
   tags            TEXT[] NOT NULL DEFAULT '{}',
   occurred_at     TIMESTAMPTZ NOT NULL,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  emb_model       TEXT,
   emb_256         vector(256),
   emb_768         vector(768),
   tsv             TSVECTOR GENERATED ALWAYS AS (
                     to_tsvector('english', coalesce(title, '') || ' ' || coalesce(preview, '') || ' ' || coalesce(body, ''))
                   ) STORED
 );
+ALTER TABLE archive_items ADD COLUMN IF NOT EXISTS source_ids TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE archive_items ADD COLUMN IF NOT EXISTS slug TEXT;
+ALTER TABLE archive_items ADD COLUMN IF NOT EXISTS supersedes_id UUID;
+ALTER TABLE archive_items ADD COLUMN IF NOT EXISTS superseded_by UUID;
+ALTER TABLE archive_items ADD COLUMN IF NOT EXISTS emb_model TEXT;
+CREATE INDEX IF NOT EXISTS idx_archive_slug ON archive_items (slug, occurred_at DESC) WHERE slug IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_archive_occurred ON archive_items (occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_archive_scope ON archive_items (scope, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_archive_emb256 ON archive_items USING hnsw (emb_256 vector_cosine_ops);
@@ -105,6 +116,10 @@ function mapArchivePreview(row) {
     mediaPath: row.media_path ?? null,
     mimeType: row.mime_type ?? null,
     tags: Array.isArray(row.tags) ? row.tags : [],
+    slug: row.slug ?? null,
+    supersedesId: row.supersedes_id ?? null,
+    supersededBy: row.superseded_by ?? null,
+    embModel: row.emb_model ?? null,
     occurredAt: toIso(row.occurred_at),
     createdAt: toIso(row.created_at),
   };
@@ -115,6 +130,7 @@ function mapArchiveFull(row) {
     ...mapArchivePreview(row),
     body: row.body ?? null,
     eventIds: Array.isArray(row.event_ids) ? row.event_ids : [],
+    sourceIds: Array.isArray(row.source_ids) ? row.source_ids : [],
   };
 }
 
@@ -212,10 +228,14 @@ export class DeepArchive {
     mediaPath = null,
     mimeType = null,
     eventIds = [],
+    sourceIds = [],
+    slug = null,
+    supersedesId = null,
     tags = [],
     occurredAt = new Date().toISOString(),
     emb768 = null,
     emb256 = null,
+    embModel = null,
   } = {}) {
     if (!ARCHIVE_KINDS.has(kind)) {
       throw codedError("INVALID_ARCHIVE_ITEM", `Unsupported archive kind: ${kind}`);
@@ -228,6 +248,7 @@ export class DeepArchive {
 
     let v768 = emb768 ? l2Normalize(emb768) : null;
     let v256 = emb256 ? l2Normalize(emb256) : (v768 ? truncateAndNormalize(v768, FAST_DIM) : null);
+    let vectorModel = embModel ? String(embModel).trim() : null;
 
     if (!v768 && this.embeddings) {
       const canEmbed = this.embeddings.isAvailable
@@ -240,6 +261,7 @@ export class DeepArchive {
             : await this.embeddings.embedDocument({ title: cleanTitle, text: body || cleanPreview });
           v768 = computed.emb768;
           v256 = computed.emb256;
+          vectorModel = computed.embModel ?? vectorModel;
         } catch {
           // Graceful FTS-only fallback when an embedding backend is unreachable or does not support media.
         }
@@ -254,14 +276,16 @@ export class DeepArchive {
     }
 
     const occurredIso = toIso(occurredAt);
+    const cleanSlug = slug ? String(slug).trim().slice(0, 64) : null;
+    const cleanSupersedesId = supersedesId && supersedesId !== id ? supersedesId : null;
     const { rows } = await this.backend.query(
       `INSERT INTO archive_items (
          id, kind, scope, title, preview, body, media_path, mime_type,
-         event_ids, tags, occurred_at, emb_256, emb_768
+         event_ids, source_ids, slug, supersedes_id, tags, occurred_at, emb_model, emb_256, emb_768
        )
        VALUES (
          $1::uuid, $2, $3, $4, $5, $6, $7, $8,
-         $9::uuid[], $10::text[], $11::timestamptz, $12::vector, $13::vector
+         $9::uuid[], $10::text[], $11, $12::uuid, $13::text[], $14::timestamptz, $15, $16::vector, $17::vector
        )
        ON CONFLICT (id) DO UPDATE SET
          kind = EXCLUDED.kind,
@@ -272,11 +296,15 @@ export class DeepArchive {
          media_path = EXCLUDED.media_path,
          mime_type = EXCLUDED.mime_type,
          event_ids = EXCLUDED.event_ids,
+         source_ids = EXCLUDED.source_ids,
+         slug = COALESCE(EXCLUDED.slug, archive_items.slug),
+         supersedes_id = COALESCE(EXCLUDED.supersedes_id, archive_items.supersedes_id),
          tags = EXCLUDED.tags,
          occurred_at = EXCLUDED.occurred_at,
+         emb_model = CASE WHEN EXCLUDED.emb_768 IS NOT NULL THEN EXCLUDED.emb_model ELSE archive_items.emb_model END,
          emb_256 = COALESCE(EXCLUDED.emb_256, archive_items.emb_256),
          emb_768 = COALESCE(EXCLUDED.emb_768, archive_items.emb_768)
-       RETURNING id, kind, scope, title, preview, body, media_path, mime_type, event_ids, tags, occurred_at, created_at`,
+       RETURNING id, kind, scope, title, preview, body, media_path, mime_type, event_ids, source_ids, slug, supersedes_id, superseded_by, tags, emb_model, occurred_at, created_at`,
       [
         id,
         kind,
@@ -287,20 +315,54 @@ export class DeepArchive {
         mediaPath ?? null,
         mimeType ?? null,
         eventIds ?? [],
+        (sourceIds ?? []).map(String),
+        cleanSlug,
+        cleanSupersedesId,
         tags ?? [],
         occurredIso,
+        v768 ? vectorModel : null,
         v256 ? toPgVector(v256) : null,
         v768 ? toPgVector(v768) : null,
       ]
     );
+    if (cleanSupersedesId) {
+      await this.backend.query(
+        `UPDATE archive_items SET superseded_by = $2::uuid WHERE id = $1::uuid`,
+        [cleanSupersedesId, id]
+      );
+    }
     return mapArchiveFull(rows[0]);
+  }
+
+  async findLatestBySlug(slug, { kind = null, excludeId = null } = {}) {
+    const clean = String(slug ?? "").trim();
+    if (!clean) return null;
+    const clauses = ["slug = $1"];
+    const params = [clean];
+    if (kind) {
+      params.push(String(kind));
+      clauses.push(`kind = $${params.length}`);
+    }
+    if (excludeId) {
+      params.push(String(excludeId));
+      clauses.push(`id <> $${params.length}::uuid`);
+    }
+    const { rows } = await this.backend.query(
+      `SELECT id, kind, scope, title, preview, body, media_path, mime_type, event_ids, source_ids, slug, supersedes_id, superseded_by, tags, emb_model, occurred_at, created_at
+       FROM archive_items
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY occurred_at DESC, created_at DESC
+       LIMIT 1`,
+      params
+    );
+    return rows.length ? mapArchiveFull(rows[0]) : null;
   }
 
   async getArchiveItems(ids, { includeEvents = false } = {}) {
     const cleanIds = [...new Set((ids ?? []).filter(Boolean))];
     if (!cleanIds.length) return [];
     const { rows } = await this.backend.query(
-      `SELECT id, kind, scope, title, preview, body, media_path, mime_type, event_ids, tags, occurred_at, created_at
+      `SELECT id, kind, scope, title, preview, body, media_path, mime_type, event_ids, source_ids, supersedes_id, superseded_by, tags, emb_model, occurred_at, created_at
        FROM archive_items
        WHERE id = ANY($1::uuid[])`,
       [cleanIds]
@@ -329,20 +391,25 @@ export class DeepArchive {
     return ordered;
   }
 
-  async listUnembeddedItems({ limit = 100 } = {}) {
+  async listUnembeddedItems({ limit = 100, model = null } = {}) {
     const maxRows = Math.max(1, Math.min(500, Number(limit) || 100));
+    const params = [];
+    const where = model
+      ? (params.push(String(model)), "WHERE emb_768 IS NULL OR emb_model IS DISTINCT FROM $1")
+      : "WHERE emb_768 IS NULL";
+    params.push(maxRows);
     const { rows } = await this.backend.query(
-      `SELECT id, kind, scope, title, preview, body, media_path, mime_type, event_ids, tags, occurred_at, created_at
+      `SELECT id, kind, scope, title, preview, body, media_path, mime_type, event_ids, source_ids, supersedes_id, superseded_by, tags, emb_model, occurred_at, created_at
        FROM archive_items
-       WHERE emb_768 IS NULL
+       ${where}
        ORDER BY occurred_at DESC, created_at DESC
-       LIMIT $1`,
-      [maxRows]
+       LIMIT $${params.length}`,
+      params
     );
     return rows.map(mapArchiveFull);
   }
 
-  async updateItemEmbeddings(id, { emb256 = null, emb768 = null } = {}) {
+  async updateItemEmbeddings(id, { emb256 = null, emb768 = null, embModel = null } = {}) {
     if (!id || typeof id !== "string") {
       throw codedError("INVALID_ARCHIVE_ITEM", "updateItemEmbeddings requires an item id");
     }
@@ -360,10 +427,11 @@ export class DeepArchive {
     const { rows } = await this.backend.query(
       `UPDATE archive_items
        SET emb_256 = COALESCE($2::vector, emb_256),
-           emb_768 = COALESCE($3::vector, emb_768)
+           emb_768 = COALESCE($3::vector, emb_768),
+           emb_model = COALESCE($4, emb_model)
        WHERE id = $1::uuid
-       RETURNING id, kind, scope, title, preview, body, media_path, mime_type, event_ids, tags, occurred_at, created_at`,
-      [id, v256 ? toPgVector(v256) : null, v768 ? toPgVector(v768) : null]
+       RETURNING id, kind, scope, title, preview, body, media_path, mime_type, event_ids, source_ids, supersedes_id, superseded_by, tags, emb_model, occurred_at, created_at`,
+      [id, v256 ? toPgVector(v256) : null, v768 ? toPgVector(v768) : null, embModel ? String(embModel) : null]
     );
     return rows.length ? mapArchiveFull(rows[0]) : null;
   }
@@ -410,7 +478,7 @@ export class DeepArchive {
     params.push(maxRows);
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const { rows } = await this.backend.query(
-      `SELECT id, kind, scope, title, preview, body, media_path, mime_type, event_ids, tags, occurred_at, created_at,
+      `SELECT id, kind, scope, title, preview, body, media_path, mime_type, event_ids, source_ids, supersedes_id, superseded_by, tags, emb_model, occurred_at, created_at,
               ${rankExpr} AS bm25_score
        FROM archive_items
        ${where}
@@ -459,9 +527,13 @@ export class DeepArchive {
     return { items, events };
   }
 
-  async _vectorSearchOne({ emb256, emb768, scope, kind, from, to, excludeIds, candidateLimit, perProbeLimit, minVectorScore = 0.05 }) {
+  async _vectorSearchOne({ emb256, emb768, embModel = null, scope, kind, from, to, excludeIds, candidateLimit, perProbeLimit, minVectorScore = 0.05 }) {
     const clauses = ["emb_256 IS NOT NULL", "emb_768 IS NOT NULL"];
     const params = [toPgVector(emb256), toPgVector(emb768)];
+    if (embModel) {
+      params.push(String(embModel));
+      clauses.push(`emb_model = $${params.length}`);
+    }
     if (scope) {
       params.push(String(scope));
       clauses.push(`scope = $${params.length}`);
@@ -491,14 +563,14 @@ export class DeepArchive {
 
     const { rows } = await this.backend.query(
       `WITH stage1 AS (
-         SELECT id, kind, scope, title, preview, media_path, mime_type, tags, occurred_at, created_at, emb_768,
+         SELECT id, kind, scope, title, preview, media_path, mime_type, tags, supersedes_id, superseded_by, emb_model, occurred_at, created_at, emb_768,
                 (1 - (emb_256 <=> $1::vector)) AS score_256
          FROM archive_items
          WHERE ${clauses.join(" AND ")}
          ORDER BY emb_256 <=> $1::vector
          LIMIT $${candIdx}
        )
-       SELECT id, kind, scope, title, preview, media_path, mime_type, tags, occurred_at, created_at,
+       SELECT id, kind, scope, title, preview, media_path, mime_type, tags, supersedes_id, superseded_by, emb_model, occurred_at, created_at,
               score_256,
               (1 - (emb_768 <=> $2::vector)) AS score_768
        FROM stage1
@@ -543,7 +615,7 @@ export class DeepArchive {
     params.push(limit);
 
     const { rows } = await this.backend.query(
-      `SELECT id, kind, scope, title, preview, media_path, mime_type, tags, occurred_at, created_at,
+      `SELECT id, kind, scope, title, preview, media_path, mime_type, tags, supersedes_id, superseded_by, emb_model, occurred_at, created_at,
               ts_rank_cd(tsv, plainto_tsquery('english', $1)) AS bm25_score
        FROM archive_items
        WHERE ${clauses.join(" AND ")}
@@ -613,6 +685,7 @@ export class DeepArchive {
     const vectorTasks = normalizedProbes.map(async (probe) => {
       let emb768 = probe.emb768 ? l2Normalize(probe.emb768) : null;
       let emb256 = probe.emb256 ? l2Normalize(probe.emb256) : (emb768 ? truncateAndNormalize(emb768, FAST_DIM) : null);
+      let embModel = probe.embModel ? String(probe.embModel).trim() : null;
       if (!emb768 && probe.query && this.embeddings) {
         const canEmbed = this.embeddings.isAvailable
           ? await this.embeddings.isAvailable().catch(() => false)
@@ -622,13 +695,14 @@ export class DeepArchive {
             const res = await this.embeddings.embedQuery(probe.query, { task: probe.task || "search" });
             emb768 = res.emb768;
             emb256 = res.emb256;
+            embModel = res.embModel ?? embModel;
           } catch {
             // Graceful FTS-only fallback when embedding call fails.
           }
         }
       }
       if (!emb768 || !emb256) return [];
-      return this._vectorSearchOne({ emb256, emb768, scope, kind, from, to, excludeIds, candidateLimit, perProbeLimit, minVectorScore });
+      return this._vectorSearchOne({ emb256, emb768, embModel, scope, kind, from, to, excludeIds, candidateLimit, perProbeLimit, minVectorScore });
     });
 
     const bm25Tasks = [...new Set(lexicalTerms)].map((text) =>

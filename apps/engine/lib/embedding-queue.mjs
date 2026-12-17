@@ -150,13 +150,34 @@ export class EmbeddingQueue {
     return Number(info?.changes ?? 0) > 0;
   }
 
+  eraseMatching({ queries = [], itemIds = [] } = {}) {
+    let removed = 0;
+    for (const id of itemIds ?? []) {
+      if (this.remove(id)) removed += 1;
+    }
+    const needles = (queries ?? []).map((q) => String(q ?? "").trim().toLowerCase()).filter(Boolean);
+    if (needles.length) {
+      const rows = this.db.prepare("SELECT item_id, title, text FROM embedding_queue").all();
+      for (const row of rows) {
+        const hay = `${row.title ?? ""} ${row.text ?? ""}`.toLowerCase();
+        if (needles.some((needle) => hay.includes(needle))) {
+          if (this.remove(row.item_id)) removed += 1;
+        }
+      }
+    }
+    return { removed };
+  }
+
   async syncMissingFromArchive(deepArchive = null, { limit = 500 } = {}) {
     const archive = await this._resolveArchive(deepArchive);
     if (!archive || typeof archive.listUnembeddedItems !== "function") {
       return { scanned: 0, enqueued: 0 };
     }
 
-    const missing = await archive.listUnembeddedItems({ limit });
+    const activeModel = typeof this.embeddings?.modelTag === "function"
+      ? await this.embeddings.modelTag().catch(() => null)
+      : null;
+    const missing = await archive.listUnembeddedItems({ limit, model: activeModel });
     if (!Array.isArray(missing) || missing.length === 0) {
       return { scanned: 0, enqueued: 0 };
     }
@@ -216,12 +237,12 @@ export class EmbeddingQueue {
     return { scanned: missing.length, enqueued };
   }
 
-  async _persistVectors(archive, row, { emb256, emb768 }) {
+  async _persistVectors(archive, row, { emb256, emb768, embModel = null }) {
     if (!archive) {
       throw codedError("ARCHIVE_UNAVAILABLE", "No DeepArchive instance available to store computed embeddings");
     }
     if (typeof archive.updateItemEmbeddings === "function") {
-      await archive.updateItemEmbeddings(row.item_id, { emb256, emb768 });
+      await archive.updateItemEmbeddings(row.item_id, { emb256, emb768, embModel });
       return;
     }
     if (typeof archive.indexArchiveItem === "function") {
@@ -233,6 +254,7 @@ export class EmbeddingQueue {
           ...existing,
           emb256,
           emb768,
+          embModel,
         });
       } else {
         const preview = String(row.text || row.title).trim().slice(0, 240) || row.title;
@@ -246,6 +268,7 @@ export class EmbeddingQueue {
           mimeType: row.mime_type,
           emb256,
           emb768,
+          embModel,
         });
       }
       return;
@@ -317,6 +340,7 @@ export class EmbeddingQueue {
         await this._persistVectors(archive, row, {
           emb256: computed.emb256,
           emb768: computed.emb768,
+          embModel: computed.embModel ?? null,
         });
 
         markDoneStmt.run(this._nowIso(), row.item_id);

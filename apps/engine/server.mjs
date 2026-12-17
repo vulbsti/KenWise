@@ -20,7 +20,7 @@ import { SignIns } from "./lib/sign-in.mjs";
 import { ModelRelay } from "./lib/model-relay.mjs";
 import { useTimeZone, useClock, clock, stamp, nowLine } from "./lib/local-time.mjs";
 import { workerAccountWait } from "./lib/openclaw-worker-adapter.mjs";
-import { ActiveMemory, ActiveMemoryConsolidator } from "./lib/active-memory.mjs";
+import { ActiveMemory } from "./lib/active-memory.mjs";
 import { EmbeddingClient } from "./lib/embeddings.mjs";
 import { EmbedModelManager, LocalEmbedRuntime } from "./lib/embed-runtime.mjs";
 import { EmbeddingQueue } from "./lib/embedding-queue.mjs";
@@ -90,31 +90,71 @@ let stopping = false;
 const archiveDir = join(dataRoot, "archive-pg");
 let archivePromise = null;
 let archiveReady = null;
-const pendingArchiveOps = [];
+const archiveTombstones = new Set();
 let archiveIdleTimer = null;
 let archiveFlushChain = Promise.resolve();
 const ARCHIVE_IDLE_BOOT_MS = Math.max(0, Number(process.env.KENWISE_ARCHIVE_IDLE_MS ?? 8_000));
 
+function matchesArchiveTombstone(data = {}) {
+  const hay = `${data.content ?? ""} ${data.title ?? ""} ${data.preview ?? ""} ${data.body ?? ""}`;
+  const sourceIds = [
+    data.id,
+    data.metadata?.messageId,
+    ...(Array.isArray(data.sourceIds) ? data.sourceIds : []),
+  ].filter(Boolean);
+  if (archiveTombstones.size) {
+    const lower = hay.toLowerCase();
+    for (const needle of archiveTombstones) {
+      if (needle && lower.includes(needle)) return true;
+    }
+  }
+  return store.matchesForgetTombstone({ text: hay, sourceIds });
+}
+
 async function flushPendingArchive(deepArchive) {
-  if (!pendingArchiveOps.length) return;
+  const queued = store.listArchiveOutbox({ limit: 200 });
+  if (!queued.length && !archiveTombstones.size) return;
   archiveFlushChain = archiveFlushChain.then(async () => {
-    while (pendingArchiveOps.length) {
-      const op = pendingArchiveOps.shift();
-      try {
-        if (op.type === "event") await deepArchive.appendEvent(op.data);
-        else if (op.type === "item") await deepArchive.indexArchiveItem(op.data);
-      } catch {}
+    for (;;) {
+      const batch = store.listArchiveOutbox({ limit: 100 });
+      if (!batch.length) break;
+      let progressed = false;
+      for (const op of batch) {
+        if (matchesArchiveTombstone(op.data)) {
+          store.ackArchiveOutbox(op.seq);
+          progressed = true;
+          continue;
+        }
+        try {
+          if (op.type === "event") await deepArchive.appendEvent(op.data);
+          else if (op.type === "item") await deepArchive.indexArchiveItem(op.data);
+          store.ackArchiveOutbox(op.seq);
+          progressed = true;
+        } catch (error) {
+          store.failArchiveOutbox(op.seq, error?.message ?? String(error));
+          if (op.attempts + 1 >= 5) {
+            store.ackArchiveOutbox(op.seq);
+          }
+          break;
+        }
+      }
+      if (!progressed) break;
+    }
+    if (archiveTombstones.size) {
+      for (const needle of [...archiveTombstones]) {
+        await deepArchive.erase({ query: needle }).catch(() => {});
+      }
     }
   });
   await archiveFlushChain;
 }
 
 function scheduleArchiveIdleFlush() {
-  if (stopping || archiveReady || archivePromise || !pendingArchiveOps.length) return;
+  if (stopping || archiveReady || archivePromise || !store.listArchiveOutbox({ limit: 1 }).length) return;
   clearTimeout(archiveIdleTimer);
   archiveIdleTimer = setTimeout(() => {
     archiveIdleTimer = null;
-    if (!stopping && pendingArchiveOps.length) void ensureArchive().catch(() => {});
+    if (!stopping && store.listArchiveOutbox({ limit: 1 }).length) void ensureArchive().catch(() => {});
   }, ARCHIVE_IDLE_BOOT_MS);
   archiveIdleTimer.unref?.();
 }
@@ -145,25 +185,23 @@ async function ensureArchive() {
 }
 
 ensureArchive.isReady = () => Boolean(archiveReady || archivePromise || existsSync(archiveDir) || process.env.DATABASE_URL);
-ensureArchive.purgePending = (queries = []) => {
-  const needles = queries.map((q) => String(q ?? "").trim().toLowerCase()).filter(Boolean);
-  if (!needles.length || !pendingArchiveOps.length) return 0;
-  let removed = 0;
-  for (let i = pendingArchiveOps.length - 1; i >= 0; i--) {
-    const data = pendingArchiveOps[i].data ?? {};
-    const hay = `${data.content ?? ""} ${data.title ?? ""} ${data.preview ?? ""} ${data.body ?? ""}`.toLowerCase();
-    if (needles.some((needle) => hay.includes(needle))) {
-      pendingArchiveOps.splice(i, 1);
-      removed++;
-    }
+ensureArchive.addTombstones = (queries = [], sourceIds = []) => {
+  for (const q of queries ?? []) {
+    const clean = String(q ?? "").trim().toLowerCase();
+    if (clean) archiveTombstones.add(clean);
   }
-  return removed;
+  if ((queries?.length || sourceIds?.length)) {
+    try { store.recordForgetTombstones({ queries, sourceIds }); } catch {}
+  }
+};
+ensureArchive.purgePending = (queries = [], sourceIds = []) => {
+  return store.purgeArchiveOutbox({ queries, sourceIds });
 };
 
 function queueArchiveOp(op) {
   if (stopping) return;
-  if (pendingArchiveOps.length >= 500) pendingArchiveOps.shift();
-  pendingArchiveOps.push(op);
+  if (matchesArchiveTombstone(op.data)) return;
+  store.enqueueArchiveOutbox({ opType: op.type, payload: op.data });
   if (archiveReady) {
     void flushPendingArchive(archiveReady.deepArchive);
   } else {
@@ -211,9 +249,21 @@ const approvals = new ApprovalManager({
           content: payload.content,
         },
       });
-      return { ok: true, dispatchedTaskId: dispatched.taskId, nodeId: payload.nodeId, status: dispatched.status };
+      const isQueuedOffline = dispatched.status === "paused_offline";
+      return {
+        ok: !isQueuedOffline,
+        state: isQueuedOffline ? "queued_offline" : "dispatched",
+        dispatchedTaskId: dispatched.taskId,
+        nodeId: payload.nodeId,
+        status: dispatched.status,
+      };
     }
-    return { ok: true };
+    return {
+      ok: false,
+      state: "unsupported",
+      code: "UNSUPPORTED_EXECUTOR",
+      error: `No connector or executor is registered for approval kind "${approval.kind}"`,
+    };
   },
 });
 
@@ -223,7 +273,6 @@ useBrainFallback(() => harnesses.selectBrainFallback());
 const agentRegistry = new AgentRegistry({ store, agentsRoot: join(dataRoot, "agents") });
 const projects = new ProjectStore({ store, activeMemory });
 const attachments = new AttachmentStore({ store, mediaRoot: join(dataRoot, "media"), ensureArchive });
-const consolidator = new ActiveMemoryConsolidator({ activeMemory, ensureArchive, agentRegistry });
 const embeddingQueue = new EmbeddingQueue({
   store,
   getDeepArchive: async () => (await ensureArchive()).deepArchive,
@@ -235,6 +284,7 @@ const dailyCompiler = new DailyCompiler({
   ensureArchive,
   agentRegistry,
   embeddingQueue,
+  store,
   journalsRoot: join(dataRoot, "archive", "days"),
 });
 const liveBrowserViewer = new LiveBrowserViewer();
@@ -261,10 +311,10 @@ const scheduler = new ProactiveScheduler({
   activeMemory,
   onConsolidate: async () => {
     const compiled = await dailyCompiler.compilePendingDays({ includeToday: true });
-    const cons = await consolidator.run({ force: true, trigger: "schedule" }).catch(() => null);
+    const updatedFiles = [...new Set((compiled?.results ?? []).flatMap((r) => r.activeMemoryUpdated ?? []))];
     return {
-      processedEvents: (compiled?.compiledDays?.length ?? 0) + (cons?.processedEvents ?? 0),
-      updatedFiles: cons?.updatedFiles ?? [],
+      processedEvents: compiled?.compiledDays?.length ?? 0,
+      updatedFiles,
       compiled,
     };
   },
@@ -354,11 +404,17 @@ const scheduler = new ProactiveScheduler({
       return { ok: true, messageId: message.messageId, conversationId: card.conversationId };
     }
     if (payload?.action === "consolidate") {
-      return await consolidator.run({ force: true, trigger: "action_card" });
+      return await dailyCompiler.compilePendingDays({ includeToday: true, trigger: "action_card" });
     }
     return { ok: true, acknowledged: true };
   },
 }).start();
+
+// Automatically compile completed prior days & retry fallback_pending days in the background.
+dailyCompiler.start({
+  initialDelayMs: Math.max(1_000, Number(process.env.KENWISE_DAILY_COMPILE_INITIAL_MS ?? 60_000)),
+  pollIntervalMs: Math.max(5_000, Number(process.env.KENWISE_DAILY_COMPILE_POLL_MS ?? 30 * 60_000)),
+});
 
 const mcpServer = new ScopedMcpServer({
   activeMemory,
@@ -367,6 +423,19 @@ const mcpServer = new ScopedMcpServer({
   supervisor: assistantSupervisor,
   ensureArchive,
 });
+
+function readLivePersonalMemory(task = null) {
+  const parts = [];
+  const index = activeMemory.index().trim();
+  if (index) parts.push(`Active Memory INDEX (live):\n${index}`);
+  try {
+    const userDoc = activeMemory.read("user.md");
+    if (userDoc?.content?.trim()) parts.push(userDoc.content.trim());
+  } catch {}
+  const snap = task?.input?.metadata?.reviewerMemory;
+  if (snap && !parts.length) return snap;
+  return parts.join("\n\n").slice(0, 6_000);
+}
 
 const assistantWorkers = new AssistantWorkerService({
   supervisor: assistantSupervisor,
@@ -381,6 +450,7 @@ const assistantWorkers = new AssistantWorkerService({
   mcpServer,
   mcpUrl: () => `http://${config.host}:${config.port}/mcp/v1`,
   liveBrowserViewer,
+  readPersonalMemory: readLivePersonalMemory,
 });
 
 async function filesChanged(grant, how) {
@@ -401,9 +471,7 @@ async function filesChanged(grant, how) {
 await assistantWorkers.start();
 
 function recentMessagesForTurn(conversationId, before, limit = 16) {
-  return store.listMessages(conversationId)
-    .filter((m) => m.sequence < before)
-    .slice(-limit)
+  return store.messagesBefore(conversationId, before, limit)
     .map((m) => {
       if (m.role === "user" && m.clientMessageId?.startsWith("pane:")) {
         return { role: "user", content: `[To agent of work:${m.taskId}] ${m.content.slice(0, 1_500)}`, createdAt: m.createdAt };
@@ -419,9 +487,7 @@ function recentMessagesForTurn(conversationId, before, limit = 16) {
 }
 
 function recentConversationText(conversationId, before, limit = 12) {
-  return store.listMessages(conversationId)
-    .filter((m) => m.sequence < before)
-    .slice(-limit)
+  return store.messagesBefore(conversationId, before, limit)
     .map((m) => `[${stamp(m.createdAt)}] ${m.role === "user" ? "User" : "KenWise"}: ${m.content.slice(0, 1_500)}`)
     .join("\n");
 }
@@ -475,23 +541,44 @@ function postTaskUpdate(task) {
   if (task.input?.capability === "openclaw-general-v1" && task.status === "completed" && task.result?.report?.answer) {
     const title = task.input?.metadata?.title ?? `Task ${task.taskId}`;
     const answerText = String(task.result.report.answer);
+    const meta = task.input?.metadata ?? {};
+    const specialist = meta.agentId ? agentRegistry.get(meta.agentId) : null;
+    const history = task.history ?? [];
+    const instructions = history.filter((e) => e.type === "instruction").map((e) => e.text);
+    const reviews = history
+      .filter((e) => e.type === "review")
+      .map((e) => `round ${e.round}: ${e.verdict}${e.summary ? ` (${e.summary})` : ""}${e.feedback?.length ? ` | feedback: ${e.feedback.join("; ")}` : ""}`);
+    const arcParts = [
+      `[${title}] outcome=${task.result.report.outcome || "completed"}${specialist ? ` specialist=${specialist.agentId}@v${specialist.version}` : ""}`,
+      meta.literalAsk ? `User asked: ${String(meta.literalAsk).slice(0, 600)}` : "",
+      meta.sourceRequest && meta.sourceRequest !== meta.literalAsk ? `Brief: ${String(meta.sourceRequest).slice(0, 600)}` : "",
+      instructions.length ? `Later user steering/reopen: ${instructions.join(" | ").slice(0, 800)}` : "",
+      reviews.length ? `Quality reviews: ${reviews.join(" ; ").slice(0, 1000)}` : "",
+      `Result: ${answerText.slice(0, 6_000)}`,
+    ].filter(Boolean);
     try {
       rawLogs.append({
         conversationId: conversationId || "default",
-        actor: task.input?.metadata?.agentId ? `agent:${task.input.metadata.agentId}` : "agent:worker",
-        kind: "agent_run",
-        content: `[${title}] ${answerText.slice(0, 8_000)}`,
-        metadata: { taskId: task.taskId, agentId: task.input?.metadata?.agentId ?? null },
+        actor: meta.agentId ? `agent:${meta.agentId}` : "agent:worker",
+        kind: "work_outcome",
+        content: arcParts.join("\n"),
+        metadata: {
+          taskId: task.taskId,
+          agentId: meta.agentId ?? null,
+          specialistVersion: specialist?.version ?? null,
+          outcome: task.result.report.outcome ?? "completed",
+          reviewRounds: reviews.length,
+        },
       });
     } catch {}
     queueArchiveOp({
       type: "item",
       data: {
-        kind: "agent_run",
+        kind: "work_outcome",
         title,
         preview: answerText.replace(/\s+/g, " ").slice(0, 200),
-        body: answerText.slice(0, 24_000),
-        tags: ["agent_run", ...(task.input?.metadata?.agentId ? [`agent:${task.input.metadata.agentId}`] : [])],
+        body: arcParts.join("\n").slice(0, 24_000),
+        tags: ["work_outcome", ...(meta.agentId ? [`agent:${meta.agentId}`] : [])],
         occurredAt: task.updatedAt ?? new Date().toISOString(),
       },
     });
@@ -516,6 +603,7 @@ function newWork({ taskId, conversationId, message, title, request, agentId = nu
       ]
     : [];
   const literalAsk = message.content;
+  const originConversation = recentConversationText(conversationId, message.sequence, 6);
   const context = [
     "# KenWise delegated goal",
     `Task ID: ${taskId}`,
@@ -539,6 +627,7 @@ function newWork({ taskId, conversationId, message, title, request, agentId = nu
     title,
     sourceRequest: request,
     literalAsk,
+    ...(originConversation ? { originConversation } : {}),
     reviewerMemory: knownText,
     briefed: true,
     ...(agentId ? { agentId } : {}),
@@ -587,6 +676,8 @@ async function handleItem(item) {
     activeMemory,
     ensureArchive,
     rawLogs,
+    dailyCompiler,
+    embeddingQueue,
     recentFrame: frameWithProject,
     nodeManager,
     scheduler,
@@ -653,7 +744,7 @@ async function handleItem(item) {
       data: { action: "nothing (no answer)", recentWork: work },
     });
   }
-  const committed = turn.commit({ reply, recentWork: work });
+  const committed = await turn.commit({ reply, recentWork: work });
 
   // Crash-safe daily raw log append + non-blocking Two-Plane Archive buffering & BackgroundScout kick.
   if (!committed?.didForget) {
@@ -840,7 +931,6 @@ const routeHandlers = [
   createMemoryRoutes({
     activeMemory,
     ensureArchive,
-    consolidator,
     rawLogs,
     dailyCompiler,
     embeddingClient,
@@ -1184,7 +1274,6 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     clearTimeout(archiveIdleTimer);
     archiveIdleTimer = null;
     scheduler.stop();
-    consolidator.stop();
     dailyCompiler.stop();
     embeddingQueue.stop();
     await localEmbedRuntime.stop().catch(() => {});

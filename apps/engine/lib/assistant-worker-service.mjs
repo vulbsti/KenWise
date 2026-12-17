@@ -190,7 +190,8 @@ export class AssistantWorkerService {
     harnesses = null,
     mcpServer = null,
     mcpUrl = null,
-    liveBrowserViewer = null
+    liveBrowserViewer = null,
+    readPersonalMemory = null
   }) {
     if (!supervisor) throw codedError("INVALID_SERVICE", "supervisor is required");
     if (typeof workerRoot !== "string" || !workerRoot) throw codedError("INVALID_SERVICE", "workerRoot is required");
@@ -218,6 +219,7 @@ export class AssistantWorkerService {
     this.mcpServer = mcpServer;
     this.mcpUrl = typeof mcpUrl === "function" ? mcpUrl : () => mcpUrl;
     this.liveBrowserViewer = liveBrowserViewer;
+    this.readPersonalMemory = typeof readPersonalMemory === "function" ? readPersonalMemory : null;
     this.specialistWaiters = new Map();
     this.activeRuns = new Map();
     this.reviewer = reviewer;
@@ -449,6 +451,8 @@ export class AssistantWorkerService {
       await stopLeftoverRun(run).catch(() => {});
       this.supervisor.endRun(run.runId, "KenWise restarted");
     }
+    // Reconcile any specialist locks held by dead runs before dispatching replacements.
+    this.agents?.reconcileStaleRuns?.([]);
     const recovery = await this.supervisor.recover();
     for (const taskId of recovery.recoveredTaskIds) this.dispatch(taskId);
     return recovery;
@@ -608,6 +612,12 @@ export class AssistantWorkerService {
         return agentId;
       } catch (error) {
         if (error?.code !== "SPECIALIST_BUSY") throw error;
+        const liveRunIds = [...this.activeRuns.values()].map((entry) => entry.runId).filter(Boolean);
+        const holder = this.agents.get?.(agentId);
+        if (holder?.status === "running" && (!holder.activeRunId || !liveRunIds.includes(holder.activeRunId))) {
+          const released = this.agents.reconcileStaleRuns?.(liveRunIds) ?? [];
+          if (released.some((entry) => entry.agentId === agentId)) continue;
+        }
         await this._phase(active, `Waiting for specialist ${agentId} to finish its current run`);
         await new Promise((resolve) => {
           const list = this.specialistWaiters.get(agentId) ?? [];
@@ -970,11 +980,26 @@ export class AssistantWorkerService {
     let review;
     for (let attempt = 0; ; attempt++) {
       try {
+        const livePersonal = this.readPersonalMemory
+          ? (() => { try { return String(this.readPersonalMemory(task) ?? ""); } catch { return ""; } })()
+          : "";
         review = await this.reviewer({
-          taskId: task.taskId, request, brief, report, round, tier, previousReviews: active.reviews, hostNotes, personal: task.input.metadata?.reviewerMemory ?? "",
+          taskId: task.taskId,
+          request,
+          literalRequest: task.input.metadata?.literalAsk || request,
+          originConversation: task.input.metadata?.originConversation || "",
+          brief,
+          report,
+          round,
+          tier,
+          previousReviews: active.reviews,
+          hostNotes,
+          personal: livePersonal || (task.input.metadata?.reviewerMemory ?? ""),
           ...(this.models ? { spec: this.models.forReview(task, active.adapter?.model) } : {}),
           delivered: task.result?.report?.answer ?? task.result?.text ?? null,
-          localRoots: this._reviewRoots(task, workspacePath), sessionEvents, workspacePath
+          localRoots: this._reviewRoots(task, workspacePath),
+          sessionEvents,
+          workspacePath
         });
         review = { ...normalizeReviewShape(review), round, tier };
         break;

@@ -1,16 +1,16 @@
-## What and why
+## Alignment & Evidence Contract
 
-<!-- What does this change, and why? Link the issue: Fixes #123 -->
+Do not use test counts or synthetic offline scores as proof of completion.
 
-## How it was tested
+### 1. Problem & User Burden Addressed
+- Which concrete user failure or burden (remembering, managing, supervising, or honesty of guarantees) does this change solve?
+- Which warm end-to-end journey trace verifies it?
 
-<!-- Commands you ran. If this changes how KenWise understands, asks or reviews, say which model and scenarios you ran and what they showed. -->
+### 2. Human-Level Inspection
+- What actual artifacts did you inspect directly (real prompts sent to models, `memory/*.md` diffs, review handoffs, transcripts, or running app/UI)?
 
-## Checklist
+### 3. What Was Deleted or Simplified
+- Which competing writer, dead code, hidden inline prompt, or redundant abstraction was removed?
 
-- [ ] `npm test` and `npm run verify` pass
-- [ ] No code reacts to the words of a message; meaning is left to the model (see AGENTS.md)
-- [ ] No check in `verify/` was edited to make it pass
-- [ ] What it replaces is deleted
-- [ ] No real conversations, memory or secrets are included
-- [ ] README, `docs/` and CHANGELOG.md updated for user-visible changes
+### 4. Honest Unverified Limits
+- What was **not** proven by this PR (e.g., live model judgment, clean OS install, real media embeddings, external executors)?
