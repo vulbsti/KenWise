@@ -48,12 +48,26 @@ export const TOOLS = [
     content: string("Complete updated Markdown content for the file."),
     rationale: string("Short commit message explaining what changed and why.")
   }, ["path", "content", "rationale"]),
-  tool("search_archive", "Search KenWise's immutable Deep Archive across past conversations, episodes, agent runs, documents, and multimodal attachments (images, audio, video). Use mode=\"chronological\" for date-anchored lookups and mode=\"associative\" for deep cross-domain or multimodal recall.", {
+  tool("search_archive", "Search KenWise's immutable Deep Archive across compiled daily learnings, decisions, work outcomes, agent runs, documents, and multimodal attachments (images, audio, video). Use mode=\"chronological\" for date-anchored lookups and mode=\"associative\" for deep cross-domain or multimodal recall.", {
     query: string("Search query or conceptual probe."),
     mode: { type: "string", enum: ["auto", "chronological", "associative"], description: "auto (default), chronological (date/time anchored), or associative (semantic + multimodal deep search)." },
     from: string("Optional ISO-8601 start timestamp/date bound, e.g. \"2026-03-01\"."),
     to: string("Optional ISO-8601 end timestamp/date bound, e.g. \"2026-03-31\".")
   }, ["query"]),
+  tool("grep_logs", "Fast exact/regex search across KenWise's immutable daily raw logs (including today's full activity before nightly compilation). Returns exact date, line numbers, and excerpts; follow up with read_log for full verbatim lines.", {
+    pattern: string("Text or regex pattern to search for in daily raw logs."),
+    from: string("Optional start date (YYYY-MM-DD)."),
+    to: string("Optional end date (YYYY-MM-DD)."),
+    limit: { type: "integer", description: "Max hits to return (default 20, max 40)." }
+  }, ["pattern"]),
+  tool("read_log", "Read exact verbatim numbered lines from a day's immutable raw log (e.g. today's full session when context has compacted, or a past date referenced by search_archive/grep_logs).", {
+    date: string("Date in YYYY-MM-DD format (UTC)."),
+    from_line: { type: "integer", description: "1-based starting line number (default 1)." },
+    limit: { type: "integer", description: "Number of lines to read (default 60, max 200)." }
+  }, ["date"]),
+  tool("list_days", "List recent days in KenWise's immutable raw logs with line counts and time spans.", {
+    limit: { type: "integer", description: "Max days to list (default 14)." }
+  }, []),
   tool("search", "Full-text search across KenWise's store: conversations, work items and results, Active Memory, Deep Archive, and imported sessions. Returns ids and short excerpts; inspect one in full with read.", {
     query: string("Words to look for.")
   }),
@@ -115,11 +129,11 @@ export const TOOLS = [
     stop: { type: "boolean", description: "True to put this work on hold." },
     read_as: readAs
   }, ["task"]),
-  tool("remember", "Immediately save a concise fact, preference, goal, or agreement the person just stated into Active Memory (git-committed before this turn finishes). Avoid storing secrets unless explicitly asked.", {
-    text: string("One short sentence in the third person, such as \"Prefers metric units.\""),
-    quote: string("Their exact words in this message that it rests on."),
-    kind: { type: "string", enum: ["fact", "preference", "goal", "agreement"], description: "fact: who they are; preference: how they like things; goal: what they want to achieve; agreement: how they want KenWise to work with them." }
-  }, ["text"]),
+  tool("remember", "Immediately save a concise fact, preference, goal, or agreement the person just stated into Active Memory (git-committed before this turn finishes). Always supply their exact verbatim quote from this message—unquoted claims are held as tentative rather than written as truth. Avoid storing secrets unless explicitly asked.", {
+    text: string("One concise sentence capturing the truth plus its situation/scope when relevant."),
+    quote: string("Their exact words in this message that this rests on (required for Active Memory admission)."),
+    kind: { type: "string", enum: ["fact", "preference", "goal", "agreement"], description: "fact: who they are; preference: how they like things (with situation); goal: what they want to achieve; agreement: how they want KenWise to work with them." }
+  }, ["text", "quote"]),
   tool("forget", "Permanently erase items the person asked to forget across Active Memory, Deep Archive, messages, and imported sessions. Search first and name every matching id or memory path.", {
     ids: strings("Ids from search/read or Active Memory paths to erase.")
   }),
@@ -287,6 +301,9 @@ function toolStatusLabel(name, args = {}) {
     case "read_memory": return args.path ? `Reading memory/${args.path}...` : "Reading Active Memory...";
     case "save_memory": return args.path ? `Updating memory/${args.path}...` : "Updating Active Memory...";
     case "search_archive": return args.query ? `Searching archive for "${String(args.query).slice(0, 40)}"...` : "Searching Deep Archive...";
+    case "grep_logs": return args.pattern ? `Grepping daily logs for "${String(args.pattern).slice(0, 40)}"...` : "Searching daily raw logs...";
+    case "read_log": return args.date ? `Reading raw log for ${args.date}...` : "Reading daily raw log...";
+    case "list_days": return "Listing recent activity days...";
     case "search": return args.query ? `Searching for "${String(args.query).slice(0, 40)}"...` : "Searching store...";
     case "read": return args.id ? `Reading ${args.id}...` : "Reading record...";
     case "node_task":

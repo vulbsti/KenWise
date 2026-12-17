@@ -3,11 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ActiveMemory, ActiveMemoryConsolidator, safeMemoryPath } from "../lib/active-memory.mjs";
-import { AgentRegistry } from "../lib/agent-registry.mjs";
+import { ActiveMemory, safeMemoryPath } from "../lib/active-memory.mjs";
 import { DeepArchive } from "../lib/deep-archive.mjs";
 import { EmbeddingClient } from "../lib/embeddings.mjs";
-import { openStore } from "../lib/store.mjs";
 
 function tempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -161,13 +159,10 @@ test("remember, forget cascade, hard git erasure, and consolidation watermark tr
   }
 });
 
-test("ActiveMemory.revert restores prior commit cleanly and ActiveMemoryConsolidator projects USER.md to persistent specialists", async () => {
+test("ActiveMemory.revert restores prior commit cleanly and expectedHash CAS prevents stale overwrites", async () => {
   const root = tempDir("kw-am-rev-");
-  const agentsRoot = tempDir("kw-am-agents-");
-  const store = openStore();
-  const archive = await DeepArchive.open();
   try {
-    const mem = new ActiveMemory({ root, watermarkStore: archive });
+    const mem = new ActiveMemory({ root });
     const v1 = mem.write("user.md", "# User Profile\n\n- Prefers concise bullet points.\n", { rationale: "v1 preference" });
     const v2 = mem.write("user.md", "# User Profile\n\n- Prefers long essays.\n", { rationale: "v2 preference" });
     assert.notEqual(v1.commitSha, v2.commitSha);
@@ -178,43 +173,17 @@ test("ActiveMemory.revert restores prior commit cleanly and ActiveMemoryConsolid
     assert.match(mem.read("user.md").content, /concise bullet points/);
     assert.doesNotMatch(mem.read("user.md").content, /long essays/);
 
-    const registry = new AgentRegistry({ store, agentsRoot });
-    registry.create({
-      agentId: "finance-manager",
-      name: "Finance Manager",
-      description: "Tracks cashflow",
-      soul: "# Soul\n\nBe accurate.",
-      userBrief: "# Initial brief\n",
+    const staleHash = mem.read("user.md").contentHash;
+    mem.remember({ entry: "Fresh user correction." });
+    const rejected = mem.write("user.md", "# User Profile\n\n- Stale overwrite.\n", {
+      rationale: "stale background write",
+      expectedHash: staleHash,
     });
-
-    await archive.appendEvent({
-      conversationId: "c1",
-      actor: "user",
-      content: "I switched our accounting currency to EUR.",
-      createdAt: "2026-12-01T10:00:00Z",
-    });
-
-    const consolidator = new ActiveMemoryConsolidator({
-      activeMemory: mem,
-      deepArchive: archive,
-      agentRegistry: registry,
-      call: async () => ({
-        edits: [{ path: "user.md", content: "# User Profile\n\n- Prefers concise bullet points.\n- Accounting currency: EUR.\n" }],
-        rationale: "record EUR currency preference",
-      }),
-    });
-
-    const out = await consolidator.run({ trigger: "test" });
-    assert.equal(out.processedEvents, 1);
-    assert.deepEqual(out.updatedFiles, ["user.md"]);
-    assert.deepEqual(out.projectedAgents, ["finance-manager"]);
-    const specialistUserMd = registry.readSpecialistContext("finance-manager").user;
-    assert.match(specialistUserMd, /Accounting currency: EUR/);
+    assert.equal(rejected.conflict, true);
+    assert.equal(rejected.changed, false);
+    assert.match(mem.read("user.md").content, /Fresh user correction/);
   } finally {
-    await archive.close();
-    store.close();
     rmSync(root, { recursive: true, force: true });
-    rmSync(agentsRoot, { recursive: true, force: true });
   }
 });
 

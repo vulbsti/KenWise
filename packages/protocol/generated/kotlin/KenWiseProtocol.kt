@@ -111,6 +111,13 @@ enum class AttachmentKind {
 }
 
 @Serializable
+enum class MandateStatus {
+    @SerialName("active") ACTIVE,
+    @SerialName("revoked") REVOKED,
+    @SerialName("expired") EXPIRED
+}
+
+@Serializable
 data class NodeStatus(
     val nodeId: String,
     val name: String,
@@ -346,4 +353,54 @@ data class HarnessInfo(
     val preferredForWorkers: Boolean,
     val brainFallback: Boolean,
     val authHint: String? = null
+)
+
+@Serializable
+data class StandingMandate(
+    val mandateId: String,
+    val title: String,
+    val description: String? = null,
+    val kind: String,
+    val agentId: String? = null,
+    val scopePrefix: String? = null,
+    val maxRunsPerWindow: Int,
+    val windowMs: Int,
+    val maxSpendUsd: Double? = null,
+    val spentUsd: Double,
+    val status: MandateStatus,
+    val expiresAt: String? = null,
+    val createdAt: String,
+    val revokedAt: String? = null
+)
+
+@Serializable
+data class MandateAuditEntry(
+    val auditId: String,
+    val mandateId: String,
+    val approvalId: String? = null,
+    val agentId: String? = null,
+    val kind: String,
+    val targetPath: String? = null,
+    val spendUsd: Double,
+    val outcome: String,
+    val at: String
+)
+
+@Serializable
+data class EnvironmentInfo(
+    val environmentId: String,
+    val name: String,
+    val place: String,
+    val protocolVersion: String,
+    val version: String,
+    val wsPath: String,
+    val nodeWsPath: String,
+    val relayUrl: String? = null
+)
+
+@Serializable
+data class WsTicketResponse(
+    val ticket: String,
+    val expiresAt: String,
+    val wsPath: String
 )

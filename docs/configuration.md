@@ -51,10 +51,12 @@ An account that hits its usage limit is marked limited until its reset time, and
 - `EV_OPENCLAW_MODEL`: a different model for agents, named the same way.
 - `EV_MODEL_EV`, `EV_MODEL_REVIEWER`, `EV_MODEL_LEARNER`, `EV_MODEL_FILER`, `EV_MODEL_GROUPER`, `EV_MODEL_PORTRAIT` (unset by default): a model for one role only, overriding `EV_MODEL` for it, so cheap work can run on a cheap model. The filer files each new message into a thread of work and runs after every turn, so a small model suits it (`opencode-go/claude-haiku-5-5`). The grouper organises the threads every few days and should be a capable one, and so should the portrait writer, which writes how KenWise understands you.
 
-## Threads of work
+## Memory, Deep Archive & Schedules
 
-- `EV_REGROUP_EVERY` (default `7d`): how often the grouper organises the threads of work, as `30m`, `12h`, `7d` or `2w`. The first run comes this long after the first message, so it has days of context to work from. `0` turns the timer off; organising still happens when you ask for it in the conversation or from the list of threads.
-- `EV_PORTRAIT_EVERY` (default `1d`): the most often the portrait ("How I understand you") is written again, and only after the notes changed. A sentence whose notes did not change keeps its words. Forgetting or stopping a note it rests on removes the sentence at once and rewrites the portrait within the hour, and so does telling KenWise a sentence is not quite right (once the learner has read it). `0` stops timed rewrites.
+- **Active Memory:** Git-versioned Markdown directory under `data/memory/` (`INDEX.md`, `user.md`, `schedules.md`, `projects/*.md`, `agents/*.md`, `notes/*.md`).
+- **Deep Archive:** PostgreSQL (`DATABASE_URL`) or embedded PGlite (`data/archive-pg/`) with `pgvector` (Matryoshka 256d/768d) and `tsvector` full-text search.
+- `KENWISE_EMBED_URL`, `KENWISE_EMBED_MODEL` (default `embeddinggemma`), `KENWISE_EMBED_API_KEY`: override embedding endpoint/model (otherwise auto-probes local Ollama → OpenAI → Gemini → FTS-only fallback).
+- `KENWISE_RELAY_URL`, `KENWISE_RELAY_TOKEN`: optional outbound E2E-encrypted KenWise Connect relay tunnel for zero-config remote Desktop/Mobile/MCP access without inbound port forwarding.
 - Web search uses DuckDuckGo (no key) and is built into the image. In host mode, install the plugin with `npm i --prefix ~/.local/share/openclaw-plugins @openclaw/duckduckgo-plugin` and set `EV_OPENCLAW_SEARCH_PLUGIN` to its absolute path.
 - `EV_REVIEW_HOLD_MS` (default `30000,120000`): how long KenWise waits before retrying an unavailable reviewer. A result is never delivered unchecked.
 - `EV_STEER_WAIT_MS` (default `120000`): when you tell a running agent something, how long KenWise waits for the step it is in to finish before it cuts that step short to pass your message on.

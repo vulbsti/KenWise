@@ -93,6 +93,12 @@ public enum AttachmentKind: String, Codable, Sendable, Equatable {
     case file = "file"
 }
 
+public enum MandateStatus: String, Codable, Sendable, Equatable {
+    case active = "active"
+    case revoked = "revoked"
+    case expired = "expired"
+}
+
 public struct NodeStatus: Codable, Sendable, Equatable {
     public let nodeId: String
     public let name: String
@@ -308,4 +314,50 @@ public struct HarnessInfo: Codable, Sendable, Equatable {
     public let preferredForWorkers: Bool
     public let brainFallback: Bool
     public let authHint: String?
+}
+
+public struct StandingMandate: Codable, Sendable, Equatable {
+    public let mandateId: String
+    public let title: String
+    public let description: String?
+    public let kind: String
+    public let agentId: String?
+    public let scopePrefix: String?
+    public let maxRunsPerWindow: Int
+    public let windowMs: Int
+    public let maxSpendUsd: Double?
+    public let spentUsd: Double
+    public let status: MandateStatus
+    public let expiresAt: String?
+    public let createdAt: String
+    public let revokedAt: String?
+}
+
+public struct MandateAuditEntry: Codable, Sendable, Equatable {
+    public let auditId: String
+    public let mandateId: String
+    public let approvalId: String?
+    public let agentId: String?
+    public let kind: String
+    public let targetPath: String?
+    public let spendUsd: Double
+    public let outcome: String
+    public let at: String
+}
+
+public struct EnvironmentInfo: Codable, Sendable, Equatable {
+    public let environmentId: String
+    public let name: String
+    public let place: String
+    public let protocolVersion: String
+    public let version: String
+    public let wsPath: String
+    public let nodeWsPath: String
+    public let relayUrl: String?
+}
+
+public struct WsTicketResponse: Codable, Sendable, Equatable {
+    public let ticket: String
+    public let expiresAt: String
+    public let wsPath: String
 }

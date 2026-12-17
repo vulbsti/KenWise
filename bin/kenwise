@@ -2,12 +2,20 @@
 # kenwise: start, stop and open the KenWise daemon. Installed by install.sh as ~/.local/bin/kenwise.
 set -euo pipefail
 
+orig_self=$0
 self=$0
 while [ -L "$self" ]; do
   target=$(readlink "$self")
   case $target in /*) self=$target ;; *) self=$(dirname "$self")/$target ;; esac
 done
 KENWISE_HOME=$(cd "$(dirname "$self")/.." && pwd)
+if [ -n "${KENWISE_BIN_DIR:-}" ]; then
+  BIN_DIR=$KENWISE_BIN_DIR
+elif [ -L "$orig_self" ]; then
+  BIN_DIR=$(cd "$(dirname "$orig_self")" && pwd)
+else
+  BIN_DIR="$HOME/.local/bin"
+fi
 
 # The daemon reads .env itself; kenwise only needs to know where it keeps its files and port.
 setting() {
@@ -41,22 +49,127 @@ url() {
   echo "http://127.0.0.1:$PORT/${token:+?token=$token}"
 }
 
-open_desktop() {
-  local electron="$KENWISE_HOME/apps/desktop/node_modules/.bin/electron"
-  if [ -x "$electron" ]; then
-    KENWISE_ENGINE_URL="$1" exec node "$KENWISE_HOME/apps/desktop/launch.mjs"
-  fi
-  echo "KenWise desktop dependencies are not installed yet." >&2
-  echo "Run: npm --prefix \"$KENWISE_HOME/apps/desktop\" install" >&2
-  echo "Engine URL: $1"
+has_desktop() {
+  [ -x "$KENWISE_HOME/apps/desktop/node_modules/electron/dist/electron" ] \
+    || [ -x "$KENWISE_HOME/apps/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" ] \
+    || [ -x "$KENWISE_HOME/electron/electron" ] \
+    || [ -x "/opt/KenWise/electron/electron" ]
 }
 
-start() {
+has_gui() {
+  [ "$(uname -s)" = "Darwin" ] || [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]
+}
+
+ensure_desktop_ui_built() {
+  if [ ! -f "$KENWISE_HOME/apps/desktop/renderer-dist/index.html" ] && [ -x "$KENWISE_HOME/apps/desktop/node_modules/.bin/vite" ]; then
+    echo "Building KenWise desktop UI..."
+    (cd "$KENWISE_HOME" && npm --prefix apps/desktop run build)
+  fi
+}
+
+NODE_BIN=""
+NODE_AS_ELECTRON=0
+
+probe_node_bin() {
+  local bin=$1
+  local as_electron=${2:-0}
+  local script='try{const [ma,mi]=process.versions.node.split(".").map(Number);const ok=(ma>22||(ma===22&&mi>=16))&&typeof require("node:sqlite").DatabaseSync==="function";process.exit(ok?0:1)}catch{process.exit(1)}'
+  if [ "$as_electron" = "1" ]; then
+    ELECTRON_RUN_AS_NODE=1 "$bin" -e "$script" >/dev/null 2>&1
+  else
+    env -u ELECTRON_RUN_AS_NODE "$bin" -e "$script" >/dev/null 2>&1
+  fi
+}
+
+resolve_node() {
+  if [ -n "$NODE_BIN" ]; then return 0; fi
+  if [ -n "${KENWISE_NODE_BIN:-}" ] && [ -x "$KENWISE_NODE_BIN" ] && probe_node_bin "$KENWISE_NODE_BIN" 0; then
+    NODE_BIN=$KENWISE_NODE_BIN
+    NODE_AS_ELECTRON=0
+    return 0
+  fi
+  if [ -x "$KENWISE_HOME/runtime/node" ] && probe_node_bin "$KENWISE_HOME/runtime/node" 0; then
+    NODE_BIN="$KENWISE_HOME/runtime/node"
+    NODE_AS_ELECTRON=0
+    return 0
+  fi
+  local candidate
+  for candidate in \
+    "$KENWISE_HOME/electron/electron" \
+    "$KENWISE_HOME/apps/desktop/node_modules/electron/dist/electron" \
+    "$KENWISE_HOME/apps/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" \
+    "/opt/KenWise/electron/electron"; do
+    if [ -x "$candidate" ] && probe_node_bin "$candidate" 1; then
+      NODE_BIN=$candidate
+      NODE_AS_ELECTRON=1
+      return 0
+    fi
+  done
+  local sys_node
+  sys_node=$(command -v node 2>/dev/null || true)
+  if [ -n "$sys_node" ] && probe_node_bin "$sys_node" 0; then
+    NODE_BIN=$sys_node
+    NODE_AS_ELECTRON=0
+    return 0
+  fi
+  echo "KenWise requires Node.js >= 22.16 with node:sqlite (or bundled runtime/node / Electron)." >&2
+  echo "System node (${sys_node:-missing}) is unsupported. Set KENWISE_NODE_BIN or reinstall KenWise." >&2
+  exit 1
+}
+
+run_node() {
+  resolve_node
+  if [ "$NODE_AS_ELECTRON" = "1" ]; then
+    ELECTRON_RUN_AS_NODE=1 "$NODE_BIN" "$@"
+  else
+    env -u ELECTRON_RUN_AS_NODE "$NODE_BIN" "$@"
+  fi
+}
+
+exec_node() {
+  resolve_node
+  if [ "$NODE_AS_ELECTRON" = "1" ]; then
+    exec env ELECTRON_RUN_AS_NODE=1 "$NODE_BIN" "$@"
+  else
+    exec env -u ELECTRON_RUN_AS_NODE "$NODE_BIN" "$@"
+  fi
+}
+
+open_desktop() {
+  if ! has_desktop; then
+    echo "KenWise desktop app is not installed yet." >&2
+    echo "Install it with:" >&2
+    echo "  npm --prefix \"$KENWISE_HOME/apps/desktop\" install" >&2
+    echo "  env -u ELECTRON_SKIP_BINARY_DOWNLOAD node \"$KENWISE_HOME/apps/desktop/node_modules/electron/install.js\"" >&2
+    echo "  npm --prefix \"$KENWISE_HOME/apps/desktop\" run build" >&2
+    exit 1
+  fi
+  exec_node "$KENWISE_HOME/apps/desktop/launch.mjs" "$@"
+}
+
+launch_desktop_detached() {
+  resolve_node
+  ensure_desktop_ui_built
+  mkdir -p "$DATA"
+  echo "Launching KenWise Desktop... (Use 'kenwise server' or 'kenwise start --headless' for headless engine mode.)"
+  if [ "$NODE_AS_ELECTRON" = "1" ]; then
+    nohup env ELECTRON_RUN_AS_NODE=1 "$NODE_BIN" "$KENWISE_HOME/apps/desktop/launch.mjs" "$@" >>"$DATA/desktop.log" 2>&1 </dev/null &
+  else
+    nohup env -u ELECTRON_RUN_AS_NODE "$NODE_BIN" "$KENWISE_HOME/apps/desktop/launch.mjs" "$@" >>"$DATA/desktop.log" 2>&1 </dev/null &
+  fi
+}
+
+start_headless() {
   if pid=$(running_pid); then echo "KenWise is already running (pid $pid): $(url)"; return; fi
+  resolve_node
   mkdir -p "$DATA"
   touch "$LOG_FILE"
   local from=$(( $(wc -l <"$LOG_FILE") + 1 ))
-  (cd "$KENWISE_HOME" || exit 1; nohup node apps/engine/server.mjs >>"$LOG_FILE" 2>&1 & echo $! >"$PID_FILE")
+  if [ "$NODE_AS_ELECTRON" = "1" ]; then
+    (cd "$KENWISE_HOME" || exit 1; nohup env ELECTRON_RUN_AS_NODE=1 "$NODE_BIN" apps/engine/server.mjs >>"$LOG_FILE" 2>&1 & echo $! >"$PID_FILE")
+  else
+    (cd "$KENWISE_HOME" || exit 1; nohup env -u ELECTRON_RUN_AS_NODE "$NODE_BIN" apps/engine/server.mjs >>"$LOG_FILE" 2>&1 & echo $! >"$PID_FILE")
+  fi
   for _ in $(seq 1 50); do
     if tail -n "+$from" "$LOG_FILE" | grep -Eq "^(KenWise|EV): http"; then
       echo "KenWise is running: $(url)"
@@ -69,6 +182,23 @@ start() {
   echo "KenWise did not start. What it said ($LOG_FILE):" >&2
   tail -n "+$from" "$LOG_FILE" | tail -n 20 >&2
   exit 1
+}
+
+start() {
+  local headless=""
+  local pass_args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --headless|--server) headless=yes ;;
+      *) pass_args+=("$1") ;;
+    esac
+    shift
+  done
+  if [ -n "$headless" ] || ! has_desktop || ! has_gui; then
+    start_headless
+  else
+    launch_desktop_detached ${pass_args[@]+"${pass_args[@]}"}
+  fi
 }
 
 stop() {
@@ -96,12 +226,21 @@ update() {
   running_pid >/dev/null && was_running=yes
   git -C "$KENWISE_HOME" pull --ff-only
   (cd "$KENWISE_HOME" && npm ci --omit=dev --no-audit --no-fund)
+  if [ -d "$KENWISE_HOME/apps/desktop/node_modules" ]; then
+    (cd "$KENWISE_HOME" && npm --prefix apps/desktop install --no-audit --no-fund --loglevel=error)
+    if [ ! -x "$KENWISE_HOME/apps/desktop/node_modules/electron/dist/electron" ] \
+      && [ ! -x "$KENWISE_HOME/apps/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" ]; then
+      (cd "$KENWISE_HOME" && run_node "$KENWISE_HOME/apps/desktop/lib/desktop-install.mjs" ensure-electron --kenwise-home "$KENWISE_HOME")
+    fi
+    (cd "$KENWISE_HOME" && npm --prefix apps/desktop run build)
+    run_node "$KENWISE_HOME/apps/desktop/lib/desktop-install.mjs" install --bin-dir "$BIN_DIR"
+  fi
   cli=$(container_cli)
   image=$(setting EV_OPENCLAW_IMAGE "ev-openclaw")
   if [ -n "$cli" ] && "$cli" info >/dev/null 2>&1; then
     (cd "$KENWISE_HOME" && EV_CONTAINER_CLI="$cli" EV_OPENCLAW_IMAGE="$image" npm run --silent openclaw:image)
   fi
-  if [ -n "$was_running" ]; then stop; start; fi
+  if [ -n "$was_running" ]; then stop; start_headless; fi
 }
 
 # Packs everything KenWise holds (its data folder, with accounts and settings) to move it to another machine.
@@ -147,8 +286,8 @@ pair_client() {
   done
   local token payload
   token=$(api_token)
-  payload=$(node -e 'console.log(JSON.stringify({ ...(process.argv[1] ? { serverUrl: process.argv[1] } : {}), ...(process.argv[2] ? { label: process.argv[2] } : {}) }))' "$server_url" "$label")
-  node -e '
+  payload=$(run_node -e 'console.log(JSON.stringify({ ...(process.argv[1] ? { serverUrl: process.argv[1] } : {}), ...(process.argv[2] ? { label: process.argv[2] } : {}) }))' "$server_url" "$label")
+  run_node -e '
     const [url, token, body] = process.argv.slice(1);
     const res = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body });
     const data = await res.json().catch(() => ({}));
@@ -162,7 +301,7 @@ pair_client() {
 list_clients() {
   local token
   token=$(api_token)
-  node -e '
+  run_node -e '
     const [url, token] = process.argv.slice(1);
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
     const data = await res.json().catch(() => ({}));
@@ -176,7 +315,7 @@ revoke_client() {
   local id=${1:?Usage: kenwise revoke-client <clientId>}
   local token
   token=$(api_token)
-  node -e '
+  run_node -e '
     const [url, token] = process.argv.slice(1);
     const res = await fetch(url, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
     const data = await res.json().catch(() => ({}));
@@ -190,8 +329,8 @@ pair_node() {
   local mode=${2:-personal_sandbox}
   local token payload
   token=$(api_token)
-  payload=$(node -e 'console.log(JSON.stringify({ name: process.argv[1], mode: process.argv[2] }))' "$name" "$mode")
-  node -e '
+  payload=$(run_node -e 'console.log(JSON.stringify({ name: process.argv[1], mode: process.argv[2] }))' "$name" "$mode")
+  run_node -e '
     const [url, token, body] = process.argv.slice(1);
     const res = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body });
     const data = await res.json().catch(() => ({}));
@@ -202,45 +341,64 @@ pair_node() {
   ' "http://$HOST:$PORT/api/v1/nodes/pair" "$token" "$payload"
 }
 
-case ${1:-help} in
-  start) start ;;
+show_help() {
+  cat <<EOF
+Usage: kenwise [command]
+
+  (no command)       launch KenWise Desktop if installed & GUI available, else show help
+  start [--headless] launch KenWise Desktop (or start headless engine with --headless / no GUI)
+  server             start the headless KenWise engine in the background
+  desktop [url]      launch the Electron desktop app directly (passes kenwise:// deep links)
+  open [url]         alias for desktop
+  install-desktop    install Applications menu entry, icons, and kenwise:// handler
+  uninstall-desktop  remove Applications menu entry and icons
+  stop               stop the headless engine (work in progress is kept for the next start)
+  restart            stop, then start the headless engine
+  status             say whether the engine is running
+  pair-client        generate a one-time pairing code and kenwise://connect link for a remote desktop app
+  clients            list paired desktop/mobile clients
+  revoke-client      revoke a paired client token by clientId
+  pair-node          pair a new remote execution node and print its token
+  node               run the KenWise paired execution node client
+  logs               follow the engine's log
+  run                run the headless engine in this terminal
+  update             pull the latest KenWise, reinstall, rebuild desktop/agent image, restart if running
+  config             print the path of the settings file
+  export             pack everything KenWise holds into a file, to move it to another machine
+  import             unpack such a file here (into an empty KenWise)
+
+KenWise lives in $KENWISE_HOME. Its data is in $DATA.
+EOF
+}
+
+if [ $# -eq 0 ]; then
+  if has_desktop && has_gui; then
+    open_desktop
+  else
+    show_help
+    exit 0
+  fi
+fi
+
+case $1 in
+  start) shift; start "$@" ;;
+  server) start_headless ;;
   stop) stop ;;
-  restart) stop; start ;;
+  restart) stop; start_headless ;;
   status) if pid=$(running_pid); then echo "KenWise is running (pid $pid): $(url)"; else echo "KenWise is not running."; exit 1; fi ;;
-  desktop|open) running_pid >/dev/null || start; open_desktop "$(url)" ;;
+  desktop|open) shift; open_desktop "$@" ;;
+  install-desktop) shift; run_node "$KENWISE_HOME/apps/desktop/lib/desktop-install.mjs" install --bin-dir "$BIN_DIR" "$@" ;;
+  uninstall-desktop) shift; run_node "$KENWISE_HOME/apps/desktop/lib/desktop-install.mjs" uninstall "$@" ;;
   pair-client) shift; pair_client "$@" ;;
   clients) list_clients ;;
   revoke-client) shift; revoke_client "${1:-}" ;;
   pair-node) shift; pair_node "$@" ;;
-  node) shift; exec node "$KENWISE_HOME/apps/engine/node-client.mjs" "$@" ;;
+  node) shift; exec_node "$KENWISE_HOME/apps/engine/node-client.mjs" "$@" ;;
   logs) exec tail -n 50 -f "$LOG_FILE" ;;
-  run) cd "$KENWISE_HOME" && exec node apps/engine/server.mjs ;;
+  run) cd "$KENWISE_HOME" && exec_node apps/engine/server.mjs ;;
   update) update ;;
   config) echo "$KENWISE_HOME/.env" ;;
   export) export_data "${2:-}" ;;
   import) import_data "${2:-}" ;;
-  *)
-    cat <<EOF
-Usage: kenwise <command>
-
-  start         start the headless KenWise engine in the background
-  desktop       start the engine if needed and launch the Electron desktop app
-  stop          stop the engine (work in progress is kept and picked up on the next start)
-  restart       stop, then start
-  status        say whether the engine is running
-  pair-client   generate a one-time pairing code and kenwise://connect link for a remote desktop app
-  clients       list paired desktop/mobile clients
-  revoke-client revoke a paired client token by clientId
-  pair-node     pair a new remote execution node and print its token
-  node          run the KenWise paired execution node client
-  logs          follow the engine's log
-  run           run the headless engine in this terminal
-  update        pull the latest KenWise, reinstall, rebuild the agent image, restart if it was running
-  config        print the path of the settings file
-  export        pack everything KenWise holds into a file, to move it to another machine
-  import        unpack such a file here (into an empty KenWise)
-
-KenWise lives in $KENWISE_HOME. Its data is in $DATA.
-EOF
-    ;;
+  *) show_help ;;
 esac

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, resolve } from "node:path";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadDotEnv } from "./lib/env.mjs";
 import { openStore } from "./lib/store.mjs";
@@ -20,10 +20,17 @@ import { SignIns } from "./lib/sign-in.mjs";
 import { ModelRelay } from "./lib/model-relay.mjs";
 import { useTimeZone, useClock, clock, stamp, nowLine } from "./lib/local-time.mjs";
 import { workerAccountWait } from "./lib/openclaw-worker-adapter.mjs";
-import { ActiveMemory, ActiveMemoryConsolidator } from "./lib/active-memory.mjs";
+import { ActiveMemory } from "./lib/active-memory.mjs";
 import { EmbeddingClient } from "./lib/embeddings.mjs";
+import { EmbedModelManager, LocalEmbedRuntime } from "./lib/embed-runtime.mjs";
+import { EmbeddingQueue } from "./lib/embedding-queue.mjs";
 import { DeepArchive } from "./lib/deep-archive.mjs";
 import { ArchiveRetriever, BackgroundScout } from "./lib/archive-retriever.mjs";
+import { RawLogStore } from "./lib/raw-logs.mjs";
+import { DailyCompiler } from "./lib/daily-compiler.mjs";
+import { LiveBrowserViewer } from "./lib/live-browser-viewer.mjs";
+import { KenWiseWsHub, WebSocketTicketStore, environmentDiscoveryPayload } from "./lib/ws-hub.mjs";
+import { EngineRelayClient } from "./lib/relay-tunnel.mjs";
 import { ProactiveScheduler } from "./lib/scheduler.mjs";
 import { ProjectStore } from "./lib/projects.mjs";
 import { AttachmentStore } from "./lib/attachments.mjs";
@@ -68,42 +75,86 @@ const signIns = new SignIns({ connections });
 const assistantWorkerRoot = join(dataRoot, "work");
 const assistantSupervisor = await AssistantSupervisor.open({ store, artifactRoot: join(dataRoot, "files") });
 const activeMemory = new ActiveMemory({ root: join(dataRoot, "memory") });
+const rawLogs = new RawLogStore({ root: join(dataRoot, "logs") });
+const embedModels = new EmbedModelManager();
+const localEmbedRuntime = new LocalEmbedRuntime({ projectRoot, modelManager: embedModels });
 const embeddingClient = new EmbeddingClient({
   url: process.env.KENWISE_EMBED_URL || null,
   model: process.env.KENWISE_EMBED_MODEL || undefined,
   apiKey: process.env.KENWISE_EMBED_API_KEY || null,
   connections,
+  localRuntime: localEmbedRuntime,
 });
 
 let stopping = false;
 const archiveDir = join(dataRoot, "archive-pg");
 let archivePromise = null;
 let archiveReady = null;
-const pendingArchiveOps = [];
+const archiveTombstones = new Set();
 let archiveIdleTimer = null;
 let archiveFlushChain = Promise.resolve();
 const ARCHIVE_IDLE_BOOT_MS = Math.max(0, Number(process.env.KENWISE_ARCHIVE_IDLE_MS ?? 8_000));
 
+function matchesArchiveTombstone(data = {}) {
+  const hay = `${data.content ?? ""} ${data.title ?? ""} ${data.preview ?? ""} ${data.body ?? ""}`;
+  const sourceIds = [
+    data.id,
+    data.metadata?.messageId,
+    ...(Array.isArray(data.sourceIds) ? data.sourceIds : []),
+  ].filter(Boolean);
+  if (archiveTombstones.size) {
+    const lower = hay.toLowerCase();
+    for (const needle of archiveTombstones) {
+      if (needle && lower.includes(needle)) return true;
+    }
+  }
+  return store.matchesForgetTombstone({ text: hay, sourceIds });
+}
+
 async function flushPendingArchive(deepArchive) {
-  if (!pendingArchiveOps.length) return;
+  const queued = store.listArchiveOutbox({ limit: 200 });
+  if (!queued.length && !archiveTombstones.size) return;
   archiveFlushChain = archiveFlushChain.then(async () => {
-    while (pendingArchiveOps.length) {
-      const op = pendingArchiveOps.shift();
-      try {
-        if (op.type === "event") await deepArchive.appendEvent(op.data);
-        else if (op.type === "item") await deepArchive.indexArchiveItem(op.data);
-      } catch {}
+    for (;;) {
+      const batch = store.listArchiveOutbox({ limit: 100 });
+      if (!batch.length) break;
+      let progressed = false;
+      for (const op of batch) {
+        if (matchesArchiveTombstone(op.data)) {
+          store.ackArchiveOutbox(op.seq);
+          progressed = true;
+          continue;
+        }
+        try {
+          if (op.type === "event") await deepArchive.appendEvent(op.data);
+          else if (op.type === "item") await deepArchive.indexArchiveItem(op.data);
+          store.ackArchiveOutbox(op.seq);
+          progressed = true;
+        } catch (error) {
+          store.failArchiveOutbox(op.seq, error?.message ?? String(error));
+          if (op.attempts + 1 >= 5) {
+            store.ackArchiveOutbox(op.seq);
+          }
+          break;
+        }
+      }
+      if (!progressed) break;
+    }
+    if (archiveTombstones.size) {
+      for (const needle of [...archiveTombstones]) {
+        await deepArchive.erase({ query: needle }).catch(() => {});
+      }
     }
   });
   await archiveFlushChain;
 }
 
 function scheduleArchiveIdleFlush() {
-  if (stopping || archiveReady || archivePromise || !pendingArchiveOps.length) return;
+  if (stopping || archiveReady || archivePromise || !store.listArchiveOutbox({ limit: 1 }).length) return;
   clearTimeout(archiveIdleTimer);
   archiveIdleTimer = setTimeout(() => {
     archiveIdleTimer = null;
-    if (!stopping && pendingArchiveOps.length) void ensureArchive().catch(() => {});
+    if (!stopping && store.listArchiveOutbox({ limit: 1 }).length) void ensureArchive().catch(() => {});
   }, ARCHIVE_IDLE_BOOT_MS);
   archiveIdleTimer.unref?.();
 }
@@ -121,6 +172,7 @@ async function ensureArchive() {
       const archiveRetriever = new ArchiveRetriever({ deepArchive, activeMemory });
       const backgroundScout = new BackgroundScout({ retriever: archiveRetriever });
       archiveReady = { deepArchive, archiveRetriever, backgroundScout };
+      embeddingQueue?.kick?.({ sync: true });
       return archiveReady;
     }).catch((error) => {
       archivePromise = null;
@@ -133,25 +185,23 @@ async function ensureArchive() {
 }
 
 ensureArchive.isReady = () => Boolean(archiveReady || archivePromise || existsSync(archiveDir) || process.env.DATABASE_URL);
-ensureArchive.purgePending = (queries = []) => {
-  const needles = queries.map((q) => String(q ?? "").trim().toLowerCase()).filter(Boolean);
-  if (!needles.length || !pendingArchiveOps.length) return 0;
-  let removed = 0;
-  for (let i = pendingArchiveOps.length - 1; i >= 0; i--) {
-    const data = pendingArchiveOps[i].data ?? {};
-    const hay = `${data.content ?? ""} ${data.title ?? ""} ${data.preview ?? ""} ${data.body ?? ""}`.toLowerCase();
-    if (needles.some((needle) => hay.includes(needle))) {
-      pendingArchiveOps.splice(i, 1);
-      removed++;
-    }
+ensureArchive.addTombstones = (queries = [], sourceIds = []) => {
+  for (const q of queries ?? []) {
+    const clean = String(q ?? "").trim().toLowerCase();
+    if (clean) archiveTombstones.add(clean);
   }
-  return removed;
+  if ((queries?.length || sourceIds?.length)) {
+    try { store.recordForgetTombstones({ queries, sourceIds }); } catch {}
+  }
+};
+ensureArchive.purgePending = (queries = [], sourceIds = []) => {
+  return store.purgeArchiveOutbox({ queries, sourceIds });
 };
 
 function queueArchiveOp(op) {
   if (stopping) return;
-  if (pendingArchiveOps.length >= 500) pendingArchiveOps.shift();
-  pendingArchiveOps.push(op);
+  if (matchesArchiveTombstone(op.data)) return;
+  store.enqueueArchiveOutbox({ opType: op.type, payload: op.data });
   if (archiveReady) {
     void flushPendingArchive(archiveReady.deepArchive);
   } else {
@@ -199,9 +249,21 @@ const approvals = new ApprovalManager({
           content: payload.content,
         },
       });
-      return { ok: true, dispatchedTaskId: dispatched.taskId, nodeId: payload.nodeId, status: dispatched.status };
+      const isQueuedOffline = dispatched.status === "paused_offline";
+      return {
+        ok: !isQueuedOffline,
+        state: isQueuedOffline ? "queued_offline" : "dispatched",
+        dispatchedTaskId: dispatched.taskId,
+        nodeId: payload.nodeId,
+        status: dispatched.status,
+      };
     }
-    return { ok: true };
+    return {
+      ok: false,
+      state: "unsupported",
+      code: "UNSUPPORTED_EXECUTOR",
+      error: `No connector or executor is registered for approval kind "${approval.kind}"`,
+    };
   },
 });
 
@@ -211,7 +273,30 @@ useBrainFallback(() => harnesses.selectBrainFallback());
 const agentRegistry = new AgentRegistry({ store, agentsRoot: join(dataRoot, "agents") });
 const projects = new ProjectStore({ store, activeMemory });
 const attachments = new AttachmentStore({ store, mediaRoot: join(dataRoot, "media"), ensureArchive });
-const consolidator = new ActiveMemoryConsolidator({ activeMemory, ensureArchive, agentRegistry });
+const embeddingQueue = new EmbeddingQueue({
+  store,
+  getDeepArchive: async () => (await ensureArchive()).deepArchive,
+  embeddings: embeddingClient,
+});
+const dailyCompiler = new DailyCompiler({
+  rawLogs,
+  activeMemory,
+  ensureArchive,
+  agentRegistry,
+  embeddingQueue,
+  store,
+  journalsRoot: join(dataRoot, "archive", "days"),
+});
+const liveBrowserViewer = new LiveBrowserViewer();
+
+let environmentId = store.setting("environmentId");
+if (!environmentId || typeof environmentId !== "string") {
+  environmentId = `env-${randomUUID().slice(0, 12)}`;
+  store.saveSetting("environmentId", environmentId);
+}
+const wsTickets = new WebSocketTicketStore();
+let wsHub = null;
+let relayClient = null;
 
 const held = new Map();
 const config = {
@@ -224,7 +309,15 @@ let streamHub = null;
 const scheduler = new ProactiveScheduler({
   store,
   activeMemory,
-  onConsolidate: async () => consolidator.run({ force: true, trigger: "schedule" }),
+  onConsolidate: async () => {
+    const compiled = await dailyCompiler.compilePendingDays({ includeToday: true });
+    const updatedFiles = [...new Set((compiled?.results ?? []).flatMap((r) => r.activeMemoryUpdated ?? []))];
+    return {
+      processedEvents: compiled?.compiledDays?.length ?? 0,
+      updatedFiles,
+      compiled,
+    };
+  },
   onMorningBrief: async ({ schedule, manual }) => {
     const pendingApprovals = approvals.list({ status: "pending" });
     const allTasks = await assistantSupervisor.listTasks().catch(() => []);
@@ -311,11 +404,17 @@ const scheduler = new ProactiveScheduler({
       return { ok: true, messageId: message.messageId, conversationId: card.conversationId };
     }
     if (payload?.action === "consolidate") {
-      return await consolidator.run({ force: true, trigger: "action_card" });
+      return await dailyCompiler.compilePendingDays({ includeToday: true, trigger: "action_card" });
     }
     return { ok: true, acknowledged: true };
   },
 }).start();
+
+// Automatically compile completed prior days & retry fallback_pending days in the background.
+dailyCompiler.start({
+  initialDelayMs: Math.max(1_000, Number(process.env.KENWISE_DAILY_COMPILE_INITIAL_MS ?? 60_000)),
+  pollIntervalMs: Math.max(5_000, Number(process.env.KENWISE_DAILY_COMPILE_POLL_MS ?? 30 * 60_000)),
+});
 
 const mcpServer = new ScopedMcpServer({
   activeMemory,
@@ -324,6 +423,19 @@ const mcpServer = new ScopedMcpServer({
   supervisor: assistantSupervisor,
   ensureArchive,
 });
+
+function readLivePersonalMemory(task = null) {
+  const parts = [];
+  const index = activeMemory.index().trim();
+  if (index) parts.push(`Active Memory INDEX (live):\n${index}`);
+  try {
+    const userDoc = activeMemory.read("user.md");
+    if (userDoc?.content?.trim()) parts.push(userDoc.content.trim());
+  } catch {}
+  const snap = task?.input?.metadata?.reviewerMemory;
+  if (snap && !parts.length) return snap;
+  return parts.join("\n\n").slice(0, 6_000);
+}
 
 const assistantWorkers = new AssistantWorkerService({
   supervisor: assistantSupervisor,
@@ -337,6 +449,8 @@ const assistantWorkers = new AssistantWorkerService({
   harnesses,
   mcpServer,
   mcpUrl: () => `http://${config.host}:${config.port}/mcp/v1`,
+  liveBrowserViewer,
+  readPersonalMemory: readLivePersonalMemory,
 });
 
 async function filesChanged(grant, how) {
@@ -357,9 +471,7 @@ async function filesChanged(grant, how) {
 await assistantWorkers.start();
 
 function recentMessagesForTurn(conversationId, before, limit = 16) {
-  return store.listMessages(conversationId)
-    .filter((m) => m.sequence < before)
-    .slice(-limit)
+  return store.messagesBefore(conversationId, before, limit)
     .map((m) => {
       if (m.role === "user" && m.clientMessageId?.startsWith("pane:")) {
         return { role: "user", content: `[To agent of work:${m.taskId}] ${m.content.slice(0, 1_500)}`, createdAt: m.createdAt };
@@ -375,9 +487,7 @@ function recentMessagesForTurn(conversationId, before, limit = 16) {
 }
 
 function recentConversationText(conversationId, before, limit = 12) {
-  return store.listMessages(conversationId)
-    .filter((m) => m.sequence < before)
-    .slice(-limit)
+  return store.messagesBefore(conversationId, before, limit)
     .map((m) => `[${stamp(m.createdAt)}] ${m.role === "user" ? "User" : "KenWise"}: ${m.content.slice(0, 1_500)}`)
     .join("\n");
 }
@@ -429,14 +539,46 @@ function postTaskUpdate(task) {
   const content = taskUpdate(task);
   const conversationId = task.input?.metadata?.conversationId;
   if (task.input?.capability === "openclaw-general-v1" && task.status === "completed" && task.result?.report?.answer) {
+    const title = task.input?.metadata?.title ?? `Task ${task.taskId}`;
+    const answerText = String(task.result.report.answer);
+    const meta = task.input?.metadata ?? {};
+    const specialist = meta.agentId ? agentRegistry.get(meta.agentId) : null;
+    const history = task.history ?? [];
+    const instructions = history.filter((e) => e.type === "instruction").map((e) => e.text);
+    const reviews = history
+      .filter((e) => e.type === "review")
+      .map((e) => `round ${e.round}: ${e.verdict}${e.summary ? ` (${e.summary})` : ""}${e.feedback?.length ? ` | feedback: ${e.feedback.join("; ")}` : ""}`);
+    const arcParts = [
+      `[${title}] outcome=${task.result.report.outcome || "completed"}${specialist ? ` specialist=${specialist.agentId}@v${specialist.version}` : ""}`,
+      meta.literalAsk ? `User asked: ${String(meta.literalAsk).slice(0, 600)}` : "",
+      meta.sourceRequest && meta.sourceRequest !== meta.literalAsk ? `Brief: ${String(meta.sourceRequest).slice(0, 600)}` : "",
+      instructions.length ? `Later user steering/reopen: ${instructions.join(" | ").slice(0, 800)}` : "",
+      reviews.length ? `Quality reviews: ${reviews.join(" ; ").slice(0, 1000)}` : "",
+      `Result: ${answerText.slice(0, 6_000)}`,
+    ].filter(Boolean);
+    try {
+      rawLogs.append({
+        conversationId: conversationId || "default",
+        actor: meta.agentId ? `agent:${meta.agentId}` : "agent:worker",
+        kind: "work_outcome",
+        content: arcParts.join("\n"),
+        metadata: {
+          taskId: task.taskId,
+          agentId: meta.agentId ?? null,
+          specialistVersion: specialist?.version ?? null,
+          outcome: task.result.report.outcome ?? "completed",
+          reviewRounds: reviews.length,
+        },
+      });
+    } catch {}
     queueArchiveOp({
       type: "item",
       data: {
-        kind: "agent_run",
-        title: task.input?.metadata?.title ?? `Task ${task.taskId}`,
-        preview: String(task.result.report.answer).replace(/\s+/g, " ").slice(0, 200),
-        body: String(task.result.report.answer).slice(0, 24_000),
-        tags: ["agent_run", ...(task.input?.metadata?.agentId ? [`agent:${task.input.metadata.agentId}`] : [])],
+        kind: "work_outcome",
+        title,
+        preview: answerText.replace(/\s+/g, " ").slice(0, 200),
+        body: arcParts.join("\n").slice(0, 24_000),
+        tags: ["work_outcome", ...(meta.agentId ? [`agent:${meta.agentId}`] : [])],
         occurredAt: task.updatedAt ?? new Date().toISOString(),
       },
     });
@@ -461,6 +603,7 @@ function newWork({ taskId, conversationId, message, title, request, agentId = nu
       ]
     : [];
   const literalAsk = message.content;
+  const originConversation = recentConversationText(conversationId, message.sequence, 6);
   const context = [
     "# KenWise delegated goal",
     `Task ID: ${taskId}`,
@@ -484,6 +627,7 @@ function newWork({ taskId, conversationId, message, title, request, agentId = nu
     title,
     sourceRequest: request,
     literalAsk,
+    ...(originConversation ? { originConversation } : {}),
     reviewerMemory: knownText,
     briefed: true,
     ...(agentId ? { agentId } : {}),
@@ -518,12 +662,23 @@ async function handleItem(item) {
   const scoutBuffered = archiveReady?.backgroundScout?.drain(conversationId) ?? [];
   const scoutNotes = scoutBuffered.map((entry) => entry.brief).filter(Boolean).join("\n\n");
 
+  const recentFrame = recentConversationText(conversationId, message.sequence, 6);
+  const activeProj = projects.list().find((p) => (p.conversationId || `project:${p.slug}`) === conversationId);
+  const frameWithProject = [
+    activeProj ? `Active project: ${activeProj.title} (${activeProj.description || activeProj.slug})` : "",
+    recentFrame,
+  ].filter(Boolean).join("\n");
+
   const turn = createTurn({
     store,
     supervisor: assistantSupervisor,
     workers: assistantWorkers,
     activeMemory,
     ensureArchive,
+    rawLogs,
+    dailyCompiler,
+    embeddingQueue,
+    recentFrame: frameWithProject,
     nodeManager,
     scheduler,
     projects,
@@ -589,17 +744,24 @@ async function handleItem(item) {
       data: { action: "nothing (no answer)", recentWork: work },
     });
   }
-  const committed = turn.commit({ reply, recentWork: work });
+  const committed = await turn.commit({ reply, recentWork: work });
 
-  // Non-blocking Two-Plane Archive buffering & BackgroundScout kick (skip user turn if forgotten).
+  // Crash-safe daily raw log append + non-blocking Two-Plane Archive buffering & BackgroundScout kick.
   if (!committed?.didForget) {
+    try {
+      rawLogs.append({ conversationId, actor: "user", kind: "message", content: message.content, metadata: { messageId: message.messageId } });
+      if (reply) {
+        rawLogs.append({ conversationId, actor: "kenwise", kind: "message", content: reply, metadata: { replyTo: message.messageId } });
+      }
+    } catch {}
     recordArchiveEventAsync({ conversationId, actor: "user", content: message.content, metadata: { messageId: message.messageId } });
     if (reply) {
       recordArchiveEventAsync({ conversationId, actor: "kenwise", content: reply, metadata: { replyTo: message.messageId } });
     }
   }
   if (archiveReady?.backgroundScout) {
-    archiveReady.backgroundScout.notify({ conversationId, message: message.content });
+    const scoutFrame = [frameWithProject, message.content].filter(Boolean).join("\n").slice(0, 3000);
+    archiveReady.backgroundScout.notify({ conversationId, message: scoutFrame });
   }
 }
 
@@ -676,9 +838,104 @@ streamHub = createStreamHub({
   files,
   held,
 });
+streamHub.setBrowserLiveLookup((taskId) => assistantWorkers.browserLiveState(taskId));
+
+wsHub = new KenWiseWsHub({
+  environmentId,
+  tickets: wsTickets,
+  nodeManager,
+  approvals,
+  authenticateClient: (req) => {
+    if (carriesToken(req, daemonToken.token)) return { subject: "daemon", kind: "client" };
+    const presented = extractRequestToken(req);
+    const client = presented ? clientTokens.verifyClientToken(presented) : null;
+    return client ? { subject: client.clientId, kind: "client" } : null;
+  },
+  authenticateNode: (req, nodeId) => {
+    const token = bearerToken(req);
+    return Boolean(nodeId && token && nodeManager.verifyNodeToken(nodeId, token));
+  },
+  checkOrigin: (req) => localRequestRejection({
+    host: req.headers.host,
+    origin: req.headers.origin,
+    forwardedHost: req.headers["x-forwarded-host"],
+    forwardedProto: req.headers["x-forwarded-proto"],
+    port: config.port,
+    place: files.place,
+    allowedOrigins: config.allowedOrigins,
+  }),
+  getSnapshot: async (conversationId) => {
+    const snap = await streamHub.streamSnapshot(conversationId || "default");
+    return snap.data;
+  },
+  rpcHandlers: {
+    health: async () => ({ ok: true, version: "0.2.0", place: files.place, environmentId, protocolVersion: "1.0.0" }),
+    list_approvals: async (params = {}) => ({ approvals: approvals.list({ status: params.status ?? null, limit: params.limit ?? 100 }) }),
+    decide_approval: async (params = {}) => approvals.decide(params.approvalId, { decision: params.decision, note: params.note ?? null }),
+    list_mandates: async (params = {}) => ({ mandates: approvals.listMandates({ status: params.status ?? null, limit: params.limit ?? 100 }) }),
+    revoke_mandate: async (params = {}) => ({ mandate: approvals.revokeMandate(params.mandateId, { reason: params.reason ?? null }) }),
+    list_nodes: async () => ({ nodes: nodeManager.listNodes() }),
+    list_projects: async () => ({ projects: projects.list() }),
+    list_schedules: async () => ({ schedules: scheduler.listSchedules() }),
+    list_agents: async () => ({ agents: agentRegistry.list() }),
+    send_message: async (params = {}) => {
+      const clientMessageId = String(params.clientMessageId ?? `ws-${randomUUID().slice(0, 12)}`);
+      const conversationId = String(params.conversationId ?? "default");
+      const text = String(params.text ?? "").trim();
+      if (!text || text.length > 8000) throw Object.assign(new Error("text must be 1-8000 characters"), { code: "INVALID_MESSAGE" });
+      const { message, replayed } = store.receive({ conversationId, clientMessageId, text });
+      void drainInbox(conversationId);
+      return { replayed, message: streamHub.publicMessage(message) };
+    },
+  },
+});
+streamHub.setWsHub(wsHub);
+
+// Push store mutations to connected /ws/v1 clients using per-conversation incremental change computation.
+let wsStoreSeq = store.lastSeq();
+let wsPumpRunning = false;
+let wsPumpAgain = false;
+async function pumpWsChanges() {
+  if (wsPumpRunning) { wsPumpAgain = true; return; }
+  wsPumpRunning = true;
+  try {
+    do {
+      wsPumpAgain = false;
+      const latest = store.lastSeq();
+      if (latest <= wsStoreSeq) break;
+      const convIds = wsHub.activeConversations ? wsHub.activeConversations() : new Set(["default"]);
+      const prev = wsStoreSeq;
+      wsStoreSeq = latest;
+      for (const convId of convIds) {
+        const change = await streamHub.streamChange(convId, prev).catch(() => null);
+        if (change?.data) wsHub.broadcastChange(change.data, { conversationId: convId });
+      }
+      // Also push any newly dispatched running node tasks over /ws/node/v1.
+      const events = store.eventsAfter(prev);
+      for (const ev of events) {
+        if (ev.type === "node_task" && ev.data?.status === "running" && ev.data?.nodeId && ev.data?.taskId) {
+          if (wsHub.isNodeConnected(ev.data.nodeId)) {
+            const task = nodeManager.getTask(ev.data.taskId);
+            if (task && task.status === "running") wsHub.pushTaskToNode(ev.data.nodeId, task);
+          }
+        }
+      }
+    } while (wsPumpAgain && !stopping);
+  } finally {
+    wsPumpRunning = false;
+  }
+}
+store.onChange(() => { if (!stopping) void pumpWsChanges(); });
 
 const routeHandlers = [
-  createMemoryRoutes({ activeMemory, ensureArchive, consolidator }),
+  createMemoryRoutes({
+    activeMemory,
+    ensureArchive,
+    rawLogs,
+    dailyCompiler,
+    embeddingClient,
+    embeddingQueue,
+  }),
   createControlRoutes({
     store,
     approvals,
@@ -690,6 +947,7 @@ const routeHandlers = [
     projects,
     attachments,
     streamHub,
+    wsHub,
   }),
   createAccountsRoutes({ store, connections, signIns }),
   createAssistantRoutes({
@@ -702,12 +960,49 @@ const routeHandlers = [
     attachments,
     streamHub,
     drainInbox,
+    liveBrowserViewer,
   }),
 ];
 
 async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/health") {
-    return json(response, 200, { ok: true, version: "0.2.0", place: files.place, protocolVersion: "1.0.0" });
+    return json(response, 200, {
+      ok: true,
+      version: "0.2.0",
+      place: files.place,
+      environmentId,
+      protocolVersion: "1.0.0",
+      ws: wsHub.stats(),
+    });
+  }
+  if (request.method === "POST" && url.pathname === "/api/auth/websocket-ticket") {
+    const body = await readJson(request).catch(() => ({}));
+    const kind = body?.kind === "node" ? "node" : "client";
+    let subject = "daemon";
+    let nodeId = null;
+    if (kind === "node") {
+      nodeId = String(body?.nodeId ?? "").trim();
+      const token = bearerToken(request);
+      if (!nodeId || !nodeManager.verifyNodeToken(nodeId, token)) {
+        return json(response, 401, { error: "Valid node token is required", code: "NODE_UNAUTHORIZED" });
+      }
+      subject = `node:${nodeId}`;
+    } else {
+      const presented = extractRequestToken(request);
+      const client = presented && !tokenMatches(daemonToken.token, presented) ? clientTokens.verifyClientToken(presented) : null;
+      subject = client ? client.clientId : "daemon";
+    }
+    const issued = wsTickets.issue({
+      subject,
+      kind,
+      conversationId: body?.conversationId ?? null,
+      nodeId,
+    });
+    return json(response, 201, {
+      ticket: issued.ticket,
+      expiresAt: issued.expiresAt,
+      wsPath: kind === "node" ? "/ws/node/v1" : "/ws/v1",
+    });
   }
   for (const handler of routeHandlers) {
     const handled = await handler(request, response, url);
@@ -733,7 +1028,7 @@ const CONTENT_TYPES = {
   ".map": "application/json; charset=utf-8",
 };
 
-const HTML_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+const HTML_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 const HEADLESS_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>KenWise Engine</title>
@@ -840,6 +1135,11 @@ const CODED_STATUS = {
   APPROVAL_CONFLICT: 409,
   APPROVAL_NOT_APPROVED: 409,
   INVALID_DECISION: 400,
+  MANDATE_NOT_FOUND: 404,
+  INVALID_MANDATE: 400,
+  INVALID_NAVIGATION_URL: 400,
+  BROWSER_VIEW_NOT_FOUND: 404,
+  EMBEDDING_MEDIA_UNSUPPORTED: 415,
 };
 
 const server = createServer(async (request, response) => {
@@ -884,6 +1184,16 @@ const server = createServer(async (request, response) => {
       return response.end();
     }
 
+    if (url.pathname === "/.well-known/kenwise/environment" && request.method === "GET") {
+      return json(response, 200, environmentDiscoveryPayload({
+        environmentId,
+        name: process.env.KENWISE_ENV_NAME || hostname(),
+        place: files.place,
+        version: "0.2.0",
+        relayUrl: process.env.KENWISE_RELAY_URL || null,
+      }));
+    }
+
     if (url.pathname === "/mcp/v1" && request.method === "POST") {
       const token = bearerToken(request);
       const scope = mcpServer.authenticateToken(token)
@@ -899,7 +1209,8 @@ const server = createServer(async (request, response) => {
     }
 
     const isPublicPairingExchange = request.method === "POST" && url.pathname === "/api/v1/clients/exchange";
-    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !isPublicPairingExchange && !isAuthenticatedUser()) {
+    const isNodeWsTicket = request.method === "POST" && url.pathname === "/api/auth/websocket-ticket" && Boolean(bearerToken(request)?.startsWith("kwn_"));
+    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !isPublicPairingExchange && !isNodeWsTicket && !isAuthenticatedUser()) {
       const scopedNodeId = nodeScopedRouteNodeId(request.method, url.pathname);
       if (!scopedNodeId || !nodeManager.verifyNodeToken(scopedNodeId, bearerToken(request))) {
         return json(response, 401, {
@@ -926,9 +1237,28 @@ const server = createServer(async (request, response) => {
   }
 });
 
+wsHub.attach(server);
+
 server.listen(config.port, config.host, async () => {
   console.log(`KenWise: http://${config.host}:${config.port}/?token=${daemonToken.token}`);
   console.log(`Place: ${files.place}${files.contained ? "" : " (agents run without a container: EV_OPENCLAW_SANDBOX=host)"}`);
+  embeddingQueue.start({ syncOnStart: false });
+  if (process.env.KENWISE_AUTO_DOWNLOAD_EMBED !== "0" && localEmbedRuntime.resolveBinary() && !embedModels.isReady("text")) {
+    void embedModels.startBackgroundDownload("text").then((res) => {
+      if (res?.ready) embeddingQueue.kick({ sync: true });
+    });
+  }
+  if (process.env.KENWISE_RELAY_URL) {
+    relayClient = new EngineRelayClient({
+      relayUrl: process.env.KENWISE_RELAY_URL,
+      environmentId,
+      relayToken: process.env.KENWISE_RELAY_TOKEN || "",
+      localEngineUrl: `http://${config.host}:${config.port}`,
+      log: (msg) => console.log(`[relay] ${msg}`),
+      logError: (msg) => console.error(`[relay] ${msg}`),
+    });
+    void relayClient.start().catch((error) => console.error(`[relay] Could not connect to relay: ${error.message}`));
+  }
   if (files.contained) {
     void containerProblem(containerCli()).then((problem) => {
       if (problem) console.log(`Agents cannot start yet: ${problem}`);
@@ -944,8 +1274,13 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     clearTimeout(archiveIdleTimer);
     archiveIdleTimer = null;
     scheduler.stop();
-    consolidator.stop();
+    dailyCompiler.stop();
+    embeddingQueue.stop();
+    await localEmbedRuntime.stop().catch(() => {});
     nodeManager.stop();
+    await relayClient?.stop().catch(() => {});
+    liveBrowserViewer.closeAll();
+    wsHub.closeAll();
     streamHub.closeAll();
     await assistantWorkers.shutdown().catch((error) => console.error(`Worker shutdown failed: ${error.message}`));
     if (archivePromise) {

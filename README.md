@@ -20,18 +20,22 @@ KenWise separates **understanding the user** from **executing work**:
 
 ## Current Status & Quick Start
 
-The codebase is organized around the headless **Engine** (`apps/engine`), **Electron Desktop App** (`apps/desktop`, preserving the initial UI under `apps/desktop/renderer`), **Zero-Drift Protocol** (`packages/protocol`, emitting TS/Swift/Kotlin models), and containerized **OpenClaw** execution (`docker/openclaw`).
+The codebase is organized around the headless **Engine** (`apps/engine`), **Electron Desktop App** (`apps/desktop`, React 19 + Vite + TypeScript under `apps/desktop/src`), **Zero-Drift Protocol** (`packages/protocol`, emitting TS/Swift/Kotlin models), and containerized **OpenClaw** execution (`docker/openclaw`).
 
 **Requirements:** Node.js 22.19+, Docker or Podman.
 
 ```bash
-npm install
-npm run openclaw:image                # builds the ev-openclaw container image
-npm run engine                        # starts the headless KenWise Engine
+# Seamless Desktop install (Linux/macOS — builds UI, installs app icon & .desktop entry):
+curl -fsSL https://raw.githubusercontent.com/vulbsti/KenWise/main/install.sh | bash -s -- --desktop
 
-# Launch the Electron desktop app:
+# Or from a local checkout:
+npm install
 npm --prefix apps/desktop install
-npm run desktop
+npm --prefix apps/desktop run build
+npm run openclaw:image                # builds the ev-openclaw container image
+npm run desktop                       # launches the Electron desktop app (auto-starts Engine)
+# Headless server mode:
+npm run engine                        # starts the headless KenWise Engine only
 ```
 
 For environment variables, accounts, local endpoints, places, and file permissions, see [docs/configuration.md](docs/configuration.md).

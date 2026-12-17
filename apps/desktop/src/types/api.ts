@@ -14,7 +14,10 @@ import type {
   ClientPairingCode,
   EngineConnectionMode,
   EngineEventEnvelope,
+  EnvironmentInfo,
   HarnessInfo,
+  MandateAuditEntry,
+  MandateStatus,
   MessageRecord,
   MessageRole,
   NodeMode,
@@ -25,9 +28,11 @@ import type {
   RunStatus,
   Schedule,
   ScheduleKind,
+  StandingMandate,
   ToolStatusEvent,
   ToolStatusState,
   WorkerRunnerKind,
+  WsTicketResponse,
 } from "@protocol";
 
 export type {
@@ -46,7 +51,10 @@ export type {
   ClientPairingCode,
   EngineConnectionMode,
   EngineEventEnvelope,
+  EnvironmentInfo,
   HarnessInfo,
+  MandateAuditEntry,
+  MandateStatus,
   MessageRecord,
   MessageRole,
   NodeMode,
@@ -57,9 +65,11 @@ export type {
   RunStatus,
   Schedule,
   ScheduleKind,
+  StandingMandate,
   ToolStatusEvent,
   ToolStatusState,
   WorkerRunnerKind,
+  WsTicketResponse,
 };
 
 export type ProjectRecord = Project;

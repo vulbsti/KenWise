@@ -204,7 +204,19 @@ export class AssistantSupervisor {
     const model = this.db.prepare("SELECT json_extract(data_json, '$.model') AS model FROM events WHERE work_id = ? AND type = 'now' AND json_extract(data_json, '$.model') IS NOT NULL ORDER BY seq DESC LIMIT 1").get(taskId)?.model ?? null;
     const through = this.db.prepare("SELECT CAST(json_extract(data_json, '$.through') AS INTEGER) AS through FROM events WHERE work_id = ? AND type = 'instructions_applied' ORDER BY seq DESC LIMIT 1").get(taskId)?.through ?? 0;
     const queued = this.db.prepare("SELECT json_extract(data_json, '$.source') AS source FROM events WHERE work_id = ? AND type = 'instruction' AND seq > ? ORDER BY seq").all(taskId, through).map((event) => event.source).filter(Boolean);
-    return { taskId, state: row.status, since: changed?.at ?? row.created_at, round, now: fresh?.text ?? null, nowAt: fresh ? now.at : null, step: fresh?.step ?? null, model, queued };
+    return {
+      taskId,
+      state: row.status,
+      since: changed?.at ?? row.created_at,
+      round,
+      now: fresh?.text ?? null,
+      nowAt: fresh ? now.at : null,
+      step: fresh?.step ?? null,
+      model,
+      queued,
+      ...(fresh?.liveViewUrl ? { liveViewUrl: fresh.liveViewUrl } : {}),
+      ...(fresh?.browserUrl ? { browserUrl: fresh.browserUrl } : {}),
+    };
   }
 
   async beginVerification({ taskId, runId, fencingToken, round = 1 }) {

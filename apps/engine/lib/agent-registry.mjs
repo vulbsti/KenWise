@@ -255,6 +255,32 @@ export class AgentRegistry {
   }
 
   /**
+   * Releases specialist locks whose owning run is no longer live (e.g. after a crash/restart)
+   * and atomically flushes any queued evolutions for those specialists.
+   */
+  reconcileStaleRuns(liveRunIds = []) {
+    const live = new Set((liveRunIds ?? []).filter(Boolean).map(String));
+    const now = new Date().toISOString();
+    const released = [];
+    this.store.tx(() => {
+      const running = this.db.prepare("SELECT agent_id, active_run_id FROM agents WHERE status = 'running'").all();
+      for (const row of running) {
+        if (row.active_run_id && live.has(String(row.active_run_id))) continue;
+        this.db.prepare(`
+          UPDATE agents
+          SET status = 'idle', active_run_id = NULL, active_run_version = 0, updated_at = ?
+          WHERE agent_id = ?
+        `).run(now, row.agent_id);
+        released.push({ agentId: row.agent_id, staleRunId: row.active_run_id ?? null });
+      }
+    });
+    for (const item of released) {
+      try { this.flushQueuedEvolutions(item.agentId); } catch {}
+    }
+    return released;
+  }
+
+  /**
    * Enforces NoMidRunEvolution: applies immediately if idle, else queues until idle.
    */
   queueEvolution(agentId, { rationale, files }) {

@@ -1,6 +1,14 @@
 import { json, readJson } from "./http.mjs";
 
-export function createMemoryRoutes({ activeMemory, ensureArchive, consolidator = null }) {
+export function createMemoryRoutes({
+  activeMemory,
+  ensureArchive,
+  consolidator = null,
+  rawLogs = null,
+  dailyCompiler = null,
+  embeddingClient = null,
+  embeddingQueue = null,
+}) {
   return async function handleMemoryRoutes(request, response, url) {
     const { method } = request;
     const { pathname } = url;
@@ -55,11 +63,61 @@ export function createMemoryRoutes({ activeMemory, ensureArchive, consolidator =
     }
 
     if (method === "POST" && pathname === "/api/v1/memory/consolidate") {
-      if (!consolidator) {
-        return json(response, 200, { processedEvents: 0, updatedFiles: [], changed: false });
+      if (dailyCompiler) {
+        const compiled = await dailyCompiler.compilePendingDays({ includeToday: true });
+        return json(response, 200, compiled);
       }
-      const result = await consolidator.run({ force: true, trigger: "manual" });
-      return json(response, 200, result);
+      return json(response, 200, { compiledDays: [], skippedDays: [], errors: [], results: [] });
+    }
+
+    if (method === "GET" && pathname === "/api/v1/memory/embeddings/status") {
+      return json(response, 200, {
+        embeddings: embeddingClient?.status?.() ?? { configured: false, activeBackend: null },
+        queue: embeddingQueue?.stats?.() ?? { pending: 0, done: 0, failed: 0 },
+      });
+    }
+
+    if (method === "GET" && pathname === "/api/v1/memory/logs/days") {
+      const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 30;
+      return json(response, 200, { days: rawLogs ? rawLogs.listDays({ limit }) : [] });
+    }
+
+    if (method === "GET" && pathname === "/api/v1/memory/logs/read") {
+      if (!rawLogs) return json(response, 404, { error: "Raw logs unavailable" });
+      const date = url.searchParams.get("date");
+      if (!date) throw Object.assign(new Error("date query parameter is required (YYYY-MM-DD)"), { statusCode: 400 });
+      const fromLine = url.searchParams.has("fromLine") ? Number(url.searchParams.get("fromLine")) : 1;
+      const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 80;
+      const conversationId = url.searchParams.get("conversationId") || null;
+      return json(response, 200, rawLogs.readLog({ date, fromLine, limit, conversationId }));
+    }
+
+    if (method === "GET" && pathname === "/api/v1/memory/logs/grep") {
+      if (!rawLogs) return json(response, 404, { error: "Raw logs unavailable" });
+      const pattern = url.searchParams.get("q") ?? url.searchParams.get("pattern") ?? "";
+      const from = url.searchParams.get("from") || null;
+      const to = url.searchParams.get("to") || null;
+      const conversationId = url.searchParams.get("conversationId") || null;
+      const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 40;
+      return json(response, 200, rawLogs.grepLogs({ pattern, from, to, conversationId, limit }));
+    }
+
+    if (method === "POST" && pathname === "/api/v1/memory/compile") {
+      if (!dailyCompiler) return json(response, 200, { compiled: false, reason: "dailyCompiler unavailable" });
+      const body = await readJson(request).catch(() => ({}));
+      if (body?.date) {
+        return json(response, 200, await dailyCompiler.compileDay(body.date, { force: body.force !== false, trigger: "manual" }));
+      }
+      return json(response, 200, await dailyCompiler.compilePendingDays({ includeToday: body?.includeToday !== false, force: Boolean(body?.force) }));
+    }
+
+    if (method === "GET" && pathname === "/api/v1/memory/journals") {
+      const date = url.searchParams.get("date");
+      if (date) {
+        return json(response, 200, dailyCompiler ? dailyCompiler.readJournal(date) : { date, exists: false, content: "" });
+      }
+      const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 30;
+      return json(response, 200, { journals: dailyCompiler ? dailyCompiler.listJournals({ limit }) : [] });
     }
 
     if (pathname === "/api/v1/memory/archive/search") {
@@ -142,6 +200,13 @@ export function createMemoryRoutes({ activeMemory, ensureArchive, consolidator =
           deepArchive,
           rationale: body.rationale ?? null,
         });
+        if (query) {
+          try { rawLogs?.eraseMatching?.({ queries: [query] }); } catch {}
+          try { dailyCompiler?.eraseMatching?.({ queries: [query] }); } catch {}
+          try { embeddingQueue?.eraseMatching?.({ queries: [query] }); } catch {}
+          try { ensureArchive?.purgePending?.([query]); } catch {}
+          try { ensureArchive?.addTombstones?.([query]); } catch {}
+        }
         return json(response, 200, result);
       }
       if (action === "write" || action === "save") {

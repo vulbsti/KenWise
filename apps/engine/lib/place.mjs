@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -189,34 +189,309 @@ export function filesPicture({ place, contained = true, settings, home = homedir
 }
 
 let foundCli = null;
+let cachedDiscovery = null;
+let probed = { at: 0, problem: null, cli: null, image: null, dockerHost: "" };
+
+export const isPodman = (cli) => /(^|\/)podman$/.test(cli);
+
+export function resetContainerDiscoveryCache() {
+  foundCli = null;
+  cachedDiscovery = null;
+  probed = { at: 0, problem: null, cli: null, image: null, dockerHost: "" };
+}
+
+function normalizeDockerHost(raw) {
+  const value = String(raw ?? "").trim();
+  if (!value) return "";
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `unix://${value}`;
+}
+
+function extractUnixSocket(endpoint) {
+  const value = String(endpoint ?? "").trim();
+  return value.startsWith("unix://") ? value.slice("unix://".length) : null;
+}
+
+export function isRemoteDockerEndpoint(endpoint) {
+  const value = String(endpoint ?? "").trim();
+  if (!value) return false;
+  if (/^ssh:\/\//i.test(value)) return true;
+  if (/^(unix|npipe|fd):\/\//i.test(value)) return false;
+  if (/^(tcp|https?):\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value.replace(/^tcp:\/\//i, "http://"));
+      const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      return !(host === "localhost" || host === "::1" || /^127\./.test(host));
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function withDockerHostEnv(baseEnv, hostEnv = {}) {
+  const merged = { ...(baseEnv ?? {}), ...(hostEnv ?? {}) };
+  if (hostEnv?.DOCKER_HOST) delete merged.DOCKER_CONTEXT;
+  return merged;
+}
+
+function inspectDockerContext(env, execFileSyncImpl) {
+  try {
+    const raw = String(
+      execFileSyncImpl("docker", ["context", "inspect"], {
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 5_000,
+      }) ?? ""
+    ).trim();
+    if (!raw) return { installed: true, name: null, host: null };
+    try {
+      const parsed = JSON.parse(raw);
+      const entry = Array.isArray(parsed) ? parsed[0] : parsed;
+      const host = entry?.Endpoints?.docker?.Host ?? entry?.host ?? null;
+      const name = entry?.Name ?? entry?.name ?? null;
+      return { installed: true, name: name ? String(name) : null, host: host ? String(host) : null };
+    } catch {
+      const parts = raw.split(/\s+/);
+      const host = parts.find((part) => /^[a-z][a-z0-9+.-]*:\/\//i.test(part)) ?? raw;
+      return { installed: true, name: parts.length > 1 && parts[0] !== host ? parts[0] : null, host };
+    }
+  } catch (error) {
+    if (error?.code === "ENOENT") return { installed: false, name: null, host: null };
+    return { installed: true, name: null, host: null };
+  }
+}
+
+function probeDaemonInfo(cli, probeEnv, execFileSyncImpl) {
+  try {
+    execFileSyncImpl(cli, ["info"], { env: probeEnv, stdio: "ignore", timeout: 10_000 });
+    return { ok: true, enoent: false };
+  } catch (error) {
+    return { ok: false, enoent: error?.code === "ENOENT" };
+  }
+}
+
+function localDockerSockets(env, home) {
+  const list = [
+    "/var/run/docker.sock",
+    ...(env?.XDG_RUNTIME_DIR ? [join(env.XDG_RUNTIME_DIR, "docker.sock")] : []),
+    join(home, ".docker", "desktop", "docker.sock"),
+    join(home, ".colima", "default", "docker.sock"),
+    join(home, ".orbstack", "run", "docker.sock"),
+  ];
+  return [...new Set(list)];
+}
+
+export function discoverContainerRuntime({
+  env = process.env,
+  home = homedir(),
+  execFileSyncImpl = execFileSync,
+  existsSyncImpl = existsSync,
+} = {}) {
+  const defaultCall =
+    env === process.env &&
+    home === homedir() &&
+    execFileSyncImpl === execFileSync &&
+    existsSyncImpl === existsSync &&
+    !env.EV_CONTAINER_CLI &&
+    !env.EV_CONTAINER_SOCKET;
+  if (defaultCall && cachedDiscovery) return cachedDiscovery;
+
+  const finalize = (result) => {
+    if (defaultCall) cachedDiscovery = result;
+    return result;
+  };
+
+  // 1. Explicit EV_CONTAINER_CLI (+ optional EV_CONTAINER_SOCKET / DOCKER_HOST)
+  const explicitCli = String(env?.EV_CONTAINER_CLI ?? "").trim();
+  if (explicitCli) {
+    const explicitHost = env?.EV_CONTAINER_SOCKET
+      ? normalizeDockerHost(env.EV_CONTAINER_SOCKET)
+      : env?.DOCKER_HOST
+        ? String(env.DOCKER_HOST).trim()
+        : "";
+    const hostEnv = explicitHost ? { DOCKER_HOST: explicitHost } : {};
+    const probeEnv = withDockerHostEnv(env, hostEnv);
+    const probedInfo = probeDaemonInfo(explicitCli, probeEnv, execFileSyncImpl);
+    return finalize({
+      cli: explicitCli,
+      socket: extractUnixSocket(explicitHost),
+      hostEnv,
+      kind: isPodman(explicitCli) ? "podman" : "docker",
+      available: probedInfo.ok,
+      skippedRemoteContext: null,
+      problem: probedInfo.ok
+        ? null
+        : probedInfo.enoent
+          ? `${explicitCli} is not installed.`
+          : `${explicitCli} is installed but not answering (is it running, and may your user use it?). Start it, then the work carries on.`,
+    });
+  }
+
+  let dockerInstalled = null;
+  let skippedRemoteContext = null;
+
+  // 2. Active docker context / DOCKER_HOST — only if it points to a local daemon
+  const envDockerHost = String(env?.DOCKER_HOST ?? "").trim();
+  if (envDockerHost) {
+    if (isRemoteDockerEndpoint(envDockerHost)) {
+      skippedRemoteContext = envDockerHost;
+    } else {
+      const hostEnv = { DOCKER_HOST: envDockerHost };
+      const res = probeDaemonInfo("docker", withDockerHostEnv(env, hostEnv), execFileSyncImpl);
+      dockerInstalled = !res.enoent;
+      if (res.ok) {
+        return finalize({
+          cli: "docker",
+          socket: extractUnixSocket(envDockerHost),
+          hostEnv,
+          kind: "docker",
+          available: true,
+          skippedRemoteContext: null,
+          problem: null,
+        });
+      }
+    }
+  } else {
+    const ctx = inspectDockerContext(env, execFileSyncImpl);
+    dockerInstalled = ctx.installed;
+    if (ctx.installed) {
+      if (ctx.host && isRemoteDockerEndpoint(ctx.host)) {
+        skippedRemoteContext = ctx.name ? `${ctx.name} (${ctx.host})` : ctx.host;
+      } else {
+        const res = probeDaemonInfo("docker", env, execFileSyncImpl);
+        if (res.ok) {
+          return finalize({
+            cli: "docker",
+            socket: extractUnixSocket(ctx.host),
+            hostEnv: {},
+            kind: "docker",
+            available: true,
+            skippedRemoteContext: null,
+            problem: null,
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Probe known local Docker sockets in priority order
+  if (dockerInstalled !== false) {
+    for (const sock of localDockerSockets(env, home)) {
+      if (!existsSyncImpl(sock)) continue;
+      const host = `unix://${sock}`;
+      const hostEnv = { DOCKER_HOST: host };
+      const res = probeDaemonInfo("docker", withDockerHostEnv(env, hostEnv), execFileSyncImpl);
+      if (res.enoent) {
+        dockerInstalled = false;
+        break;
+      }
+      dockerInstalled = true;
+      if (res.ok) {
+        return finalize({
+          cli: "docker",
+          socket: sock,
+          hostEnv,
+          kind: "docker",
+          available: true,
+          skippedRemoteContext,
+          problem: null,
+        });
+      }
+    }
+  }
+
+  // 4. Fallback to local Podman daemon
+  const podmanRes = probeDaemonInfo("podman", env, execFileSyncImpl);
+  if (podmanRes.ok) {
+    return finalize({
+      cli: "podman",
+      socket: null,
+      hostEnv: {},
+      kind: "podman",
+      available: true,
+      skippedRemoteContext,
+      problem: null,
+    });
+  }
+
+  const podmanInstalled = !podmanRes.enoent;
+  const fallbackCli = dockerInstalled ? "docker" : podmanInstalled ? "podman" : "docker";
+  let problem;
+  if (!dockerInstalled && !podmanInstalled) {
+    problem =
+      "No docker or podman is installed, and KenWise runs every agent in a container of its own. Install Docker Desktop, OrbStack or Colima on a Mac, Docker Engine or Podman on Linux, then run: kenwise update";
+  } else if (skippedRemoteContext) {
+    problem = `Skipped remote Docker context (${skippedRemoteContext}) and no local Docker or Podman daemon answered. Start a local Docker or Podman daemon, or set EV_CONTAINER_CLI explicitly.`;
+  } else {
+    problem = `${fallbackCli} is installed but not answering (is it running, and may your user use it?). Start it, then the work carries on.`;
+  }
+
+  return finalize({
+    cli: fallbackCli,
+    socket: null,
+    hostEnv: {},
+    kind: isPodman(fallbackCli) ? "podman" : "docker",
+    available: false,
+    skippedRemoteContext,
+    problem,
+  });
+}
+
 export function containerCli(env = process.env) {
   if (env.EV_CONTAINER_CLI) return env.EV_CONTAINER_CLI;
-  if (foundCli) return foundCli;
+  if (env === process.env && foundCli) return foundCli;
+  const discovered = discoverContainerRuntime({ env });
+  if (discovered.available) {
+    if (env === process.env) foundCli = discovered.cli;
+    return discovered.cli;
+  }
   for (const name of ["docker", "podman"]) {
-    try { execFileSync(name, ["--version"], { stdio: "ignore" }); return (foundCli = name); } catch {}
+    try {
+      execFileSync(name, ["--version"], { stdio: "ignore" });
+      if (env === process.env) foundCli = name;
+      return name;
+    } catch {}
   }
   return "docker";
 }
 
-export const isPodman = (cli) => /(^|\/)podman$/.test(cli);
-
-let probed = { at: 0, problem: null, cli: null, image: null };
 export async function containerProblem(cli, image = process.env.EV_OPENCLAW_IMAGE || "ev-openclaw") {
-  if (probed.cli === cli && probed.image === image && Date.now() - probed.at < 60_000) return probed.problem;
+  let effectiveCli = cli;
+  let hostEnv = {};
+  if (!process.env.EV_CONTAINER_CLI) {
+    const discovered = discoverContainerRuntime();
+    if (!effectiveCli) effectiveCli = discovered.cli;
+    if (effectiveCli === discovered.cli) {
+      hostEnv = discovered.hostEnv ?? {};
+      if (!discovered.available && discovered.skippedRemoteContext) {
+        probed = { at: Date.now(), problem: discovered.problem, cli: effectiveCli, image, dockerHost: hostEnv.DOCKER_HOST ?? "" };
+        return discovered.problem;
+      }
+    }
+  } else if (process.env.EV_CONTAINER_SOCKET) {
+    hostEnv = { DOCKER_HOST: normalizeDockerHost(process.env.EV_CONTAINER_SOCKET) };
+  }
+  effectiveCli ||= containerCli();
+  const execEnv = withDockerHostEnv(process.env, hostEnv);
+  const dockerHost = execEnv.DOCKER_HOST ?? "";
+  if (probed.cli === effectiveCli && probed.image === image && probed.dockerHost === dockerHost && Date.now() - probed.at < 60_000) {
+    return probed.problem;
+  }
   const problem = await new Promise((done) => {
-    execFile(cli, ["info"], { timeout: 15_000 }, (error) => {
+    execFile(effectiveCli, ["info"], { env: execEnv, timeout: 15_000 }, (error) => {
       if (error) {
         if (error.code === "ENOENT") return done(`No docker or podman is installed, and KenWise runs every agent in a container of its own. Install Docker Desktop, OrbStack or Colima on a Mac, Docker Engine or Podman on Linux, then run: kenwise update`);
-        return done(`${cli} is installed but not answering (is it running, and may your user use it?). Start it, then the work carries on.`);
+        return done(`${effectiveCli} is installed but not answering (is it running, and may your user use it?). Start it, then the work carries on.`);
       }
       if (!image) return done(null);
-      execFile(cli, ["image", "inspect", image], { timeout: 15_000 }, (inspectError) => {
+      execFile(effectiveCli, ["image", "inspect", image], { env: execEnv, timeout: 15_000 }, (inspectError) => {
         if (!inspectError) return done(null);
         done(`The agent container image (${image}) is not built yet. Run: kenwise update (or npm run openclaw:image).`);
       });
     });
   });
-  probed = { at: Date.now(), problem, cli, image };
+  probed = { at: Date.now(), problem, cli: effectiveCli, image, dockerHost };
   return problem;
 }
 

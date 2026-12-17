@@ -21,6 +21,7 @@ export function createControlRoutes({
   projects,
   attachments,
   streamHub,
+  wsHub = null,
 }) {
   function openNodeTaskStream(request, response, nodeId, status) {
     const node = nodeManager.getNode(nodeId);
@@ -63,7 +64,7 @@ export function createControlRoutes({
     }
     if (pathname === "/api/v1/approvals" && method === "POST") {
       const body = await readJson(request);
-      const approval = approvals.propose({
+      const proposal = {
         approvalId: body.approvalId,
         runId: body.runId ?? null,
         agentId: body.agentId ?? null,
@@ -75,7 +76,14 @@ export function createControlRoutes({
         previewDiff: body.previewDiff ?? null,
         payload: body.payload ?? (body.content !== undefined ? { content: body.content } : body.newContent !== undefined ? { content: body.newContent } : {}),
         expiresAt: body.expiresAt ?? null,
-      });
+        scope: body.scope ?? null,
+        spendUsd: body.spendUsd ?? 0,
+      };
+      if (body.autoApproveTier2 === true) {
+        const result = await approvals.proposeAndMaybeExecute({ ...proposal, autoApproveTier2: true });
+        return json(response, 201, result);
+      }
+      const approval = approvals.propose(proposal);
       return json(response, 201, { approval });
     }
     const decideMatch = /^\/api\/v1\/approvals\/([^/]+)\/decide$/.exec(pathname);
@@ -86,6 +94,48 @@ export function createControlRoutes({
         note: body.note ?? null,
       });
       return json(response, 200, result);
+    }
+
+    // --- Tier 2 Scoped Standing Mandates ---
+    if (pathname === "/api/v1/mandates" && method === "GET") {
+      const status = url.searchParams.get("status") ?? null;
+      const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 100;
+      return json(response, 200, { mandates: approvals.listMandates({ status, limit }) });
+    }
+    if (pathname === "/api/v1/mandates" && method === "POST") {
+      const body = await readJson(request);
+      const mandate = approvals.createMandate({
+        mandateId: body.mandateId,
+        title: body.title,
+        description: body.description ?? "",
+        kind: body.kind ?? "external_action",
+        agentId: body.agentId ?? null,
+        scopePrefix: body.scopePrefix ?? null,
+        maxRunsPerWindow: body.maxRunsPerWindow ?? 10,
+        windowMs: body.windowMs ?? 3_600_000,
+        maxSpendUsd: body.maxSpendUsd ?? null,
+        expiresAt: body.expiresAt ?? null,
+      });
+      return json(response, 201, { mandate });
+    }
+    const mandateAuditMatch = /^\/api\/v1\/mandates\/([^/]+)\/audit$/.exec(pathname);
+    if (mandateAuditMatch && method === "GET") {
+      const mandateId = decodeURIComponent(mandateAuditMatch[1]);
+      const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 100;
+      return json(response, 200, { entries: approvals.listMandateAudit(mandateId, { limit }) });
+    }
+    const mandateRevokeMatch = /^\/api\/v1\/mandates\/([^/]+)\/revoke$/.exec(pathname);
+    if (mandateRevokeMatch && method === "POST") {
+      const mandateId = decodeURIComponent(mandateRevokeMatch[1]);
+      const body = await readJson(request).catch(() => ({}));
+      const mandate = approvals.revokeMandate(mandateId, { reason: body.reason ?? null });
+      return json(response, 200, { mandate });
+    }
+    const mandateGetMatch = /^\/api\/v1\/mandates\/([^/]+)$/.exec(pathname);
+    if (mandateGetMatch && method === "GET") {
+      const mandate = approvals.getMandate(decodeURIComponent(mandateGetMatch[1]));
+      if (!mandate) throw Object.assign(new Error("Mandate not found"), { statusCode: 404, code: "MANDATE_NOT_FOUND" });
+      return json(response, 200, { mandate });
     }
 
     // --- Nodes ---
@@ -129,7 +179,7 @@ export function createControlRoutes({
       const node = nodeManager.getNode(nodeId);
       if (!node) throw Object.assign(new Error(`Node ${nodeId} not found`), { statusCode: 404, code: "NODE_NOT_FOUND" });
       const body = await readJson(request);
-      const approval = approvals.propose({
+      const proposal = {
         approvalId: body.approvalId,
         runId: body.runId ?? null,
         agentId: body.agentId ?? `node:${nodeId}`,
@@ -141,8 +191,14 @@ export function createControlRoutes({
         previewDiff: body.previewDiff ?? null,
         payload: { ...(body.payload ?? {}), nodeId },
         expiresAt: body.expiresAt ?? null,
-      });
-      return json(response, 201, { approval });
+        scope: body.scope ?? body.targetPath ?? null,
+        spendUsd: body.spendUsd ?? 0,
+        autoApproveTier2: body.autoApproveTier2 !== false,
+      };
+      const result = typeof approvals.proposeAndMaybeExecute === "function"
+        ? await approvals.proposeAndMaybeExecute(proposal)
+        : { approval: approvals.propose(proposal), executed: false };
+      return json(response, 201, result);
     }
     const offlineMatch = /^\/api\/v1\/nodes\/([^/]+)\/offline$/.exec(pathname);
     if (offlineMatch && method === "POST") {
@@ -173,6 +229,7 @@ export function createControlRoutes({
         title: body.title,
         payload: body.payload ?? {},
       });
+      if (task.status === "running") wsHub?.pushTaskToNode?.(nodeId, task);
       return json(response, 201, { task });
     }
     const completeMatch = /^\/api\/v1\/nodes\/([^/]+)\/tasks\/([^/]+)\/complete$/.exec(pathname);

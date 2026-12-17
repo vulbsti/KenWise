@@ -1,10 +1,87 @@
+import { readFile, stat } from "node:fs/promises";
+import { extname } from "node:path";
 import { codedError } from "./store.mjs";
 
 export const FULL_DIM = 768;
 export const FAST_DIM = 256;
+export const MAX_MEDIA_BYTES = 15 * 1024 * 1024;
 export const DEFAULT_EMBED_MODEL = "embeddinggemma";
 const LOCAL_OLLAMA_URL = "http://127.0.0.1:11434";
 const OLLAMA_PROBE_TIMEOUT_MS = 800;
+
+const EXT_TO_MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+};
+
+export function detectMimeType(mediaPath = null, mimeType = null) {
+  if (typeof mimeType === "string" && mimeType.trim()) {
+    return mimeType.split(";")[0].trim().toLowerCase();
+  }
+  if (typeof mediaPath === "string" && mediaPath.trim()) {
+    const ext = extname(mediaPath.trim()).toLowerCase();
+    if (EXT_TO_MIME[ext]) return EXT_TO_MIME[ext];
+  }
+  return null;
+}
+
+async function resolveMediaBytes({ mediaPath = null, bytes = null, maxBytes = MAX_MEDIA_BYTES } = {}) {
+  if (bytes !== null && bytes !== undefined) {
+    let buf;
+    if (Buffer.isBuffer(bytes)) {
+      buf = bytes;
+    } else if (bytes instanceof Uint8Array) {
+      buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    } else if (bytes instanceof ArrayBuffer) {
+      buf = Buffer.from(bytes);
+    } else if (typeof bytes === "string") {
+      buf = Buffer.from(bytes, "base64");
+    } else {
+      throw codedError("INVALID_MEDIA", "embedMedia bytes must be a Buffer, Uint8Array, ArrayBuffer, or base64 string");
+    }
+    if (buf.length === 0) {
+      throw codedError("INVALID_MEDIA", "Media payload is empty");
+    }
+    if (buf.length > maxBytes) {
+      throw codedError("MEDIA_TOO_LARGE", `Media payload exceeds ${maxBytes} byte safety limit (${buf.length} bytes)`);
+    }
+    return buf;
+  }
+
+  if (typeof mediaPath !== "string" || !mediaPath.trim()) {
+    throw codedError("INVALID_MEDIA", "embedMedia requires bytes or a readable mediaPath");
+  }
+
+  let info;
+  try {
+    info = await stat(mediaPath);
+  } catch (error) {
+    throw codedError("MEDIA_UNREADABLE", `Cannot access media file "${mediaPath}": ${error?.message ?? error}`);
+  }
+  if (!info.isFile()) {
+    throw codedError("INVALID_MEDIA", `Media path is not a regular file: ${mediaPath}`);
+  }
+  if (info.size === 0) {
+    throw codedError("INVALID_MEDIA", `Media file is empty: ${mediaPath}`);
+  }
+  if (info.size > maxBytes) {
+    throw codedError("MEDIA_TOO_LARGE", `Media file exceeds ${maxBytes} byte safety limit (${info.size} bytes)`);
+  }
+
+  try {
+    return await readFile(mediaPath);
+  } catch (error) {
+    throw codedError("MEDIA_UNREADABLE", `Cannot read media file "${mediaPath}": ${error?.message ?? error}`);
+  }
+}
 
 export function l2Normalize(vec) {
   if (!vec || typeof vec.length !== "number" || vec.length === 0) {
@@ -92,6 +169,9 @@ function isOpenAiEndpoint(url) {
 
 function buildEmbedEndpoint(baseUrl) {
   const clean = baseUrl.replace(/\/+$/, "");
+  if (clean.includes("generativelanguage.googleapis.com") || clean.endsWith(":embedContent")) {
+    return { url: clean, style: "google" };
+  }
   if (clean.endsWith("/api/embed") || clean.endsWith("/api/embeddings") || clean.endsWith("/embeddings")) {
     return { url: clean, style: clean.includes("/api/") ? "ollama" : "openai" };
   }
@@ -122,8 +202,10 @@ export class EmbeddingClient {
     model = process.env.KENWISE_EMBED_MODEL || DEFAULT_EMBED_MODEL,
     apiKey = process.env.KENWISE_EMBED_API_KEY || null,
     connections = null,
+    localRuntime = null,
     env = process.env,
     autoProbe = true,
+    allowRemote = null,
     ollamaUrl = LOCAL_OLLAMA_URL,
     provider = null,
     fetchImpl = fetch,
@@ -134,8 +216,12 @@ export class EmbeddingClient {
     this.model = String(model || DEFAULT_EMBED_MODEL).trim();
     this.apiKey = apiKey || null;
     this.connections = connections;
+    this.localRuntime = localRuntime;
     this.env = env;
     this.autoProbe = Boolean(autoProbe);
+    this.allowRemote = allowRemote === null
+      ? String(env?.KENWISE_EMBED_ALLOW_REMOTE ?? "").trim() === "1"
+      : Boolean(allowRemote);
     this.ollamaUrl = String(ollamaUrl || LOCAL_OLLAMA_URL).replace(/\/+$/, "");
     this.provider = provider;
     this.fetchImpl = fetchImpl;
@@ -146,7 +232,29 @@ export class EmbeddingClient {
   }
 
   isConfigured() {
-    return Boolean(this.provider || this.url || this._detected);
+    return Boolean(this.provider || this.url || this.localRuntime?.isAvailable?.() || this._detected);
+  }
+
+  status() {
+    let activeBackend = null;
+    let model = this.model;
+    if (this.provider) {
+      activeBackend = "provider";
+    } else if (this.url) {
+      activeBackend = buildEmbedEndpoint(this.url).style;
+    } else if (this.localRuntime?.isAvailable?.()) {
+      activeBackend = "local_runtime";
+      model = this.localRuntime.modelName || this.model;
+    } else if (this._detected?.kind) {
+      activeBackend = this._detected.kind;
+      model = this._detected.model || this.model;
+    }
+    return {
+      configured: Boolean(activeBackend),
+      activeBackend,
+      model,
+      localRuntime: this.localRuntime?.status?.() ?? null,
+    };
   }
 
   async resolveBackend() {
@@ -154,6 +262,12 @@ export class EmbeddingClient {
     if (this.url) {
       const { url, style } = buildEmbedEndpoint(this.url);
       return { kind: style, url, model: this.model, apiKey: this.apiKey };
+    }
+    if (this.localRuntime?.isAvailable?.()) {
+      return {
+        kind: "local_runtime",
+        model: this.localRuntime.modelName || this.model,
+      };
     }
     if (!this.autoProbe) return null;
     if (this._detected !== undefined) return this._detected;
@@ -197,7 +311,13 @@ export class EmbeddingClient {
       }
     } catch {}
 
-    // 2. Check connected OpenAI API key (connections store or env)
+    // 2. Remote embedding endpoints require explicit opt-in (`allowRemote: true` or `KENWISE_EMBED_ALLOW_REMOTE=1`).
+    // Having a chat provider API key must never silently send personal archive history to a remote embedding API.
+    if (!this.allowRemote) {
+      return null;
+    }
+
+    // 3. Opted-in remote OpenAI API key (connections store or env)
     const openAiKey = (await this.connections?.resolveApiKey?.("openai").catch(() => null)) || this.env?.OPENAI_API_KEY || null;
     if (openAiKey) {
       return {
@@ -209,7 +329,7 @@ export class EmbeddingClient {
       };
     }
 
-    // 3. Check connected Google / Gemini API key
+    // 4. Opted-in remote Google / Gemini API key
     const googleKey =
       (await this.connections?.resolveApiKey?.("google").catch(() => null)) ||
       this.env?.GEMINI_API_KEY ||
@@ -225,7 +345,7 @@ export class EmbeddingClient {
       };
     }
 
-    // 4. Graceful FTS-only fallback
+    // 5. Graceful FTS-only fallback
     return null;
   }
 
@@ -242,22 +362,49 @@ export class EmbeddingClient {
       return vectors;
     }
 
+    if (backend.kind === "local_runtime") {
+      if (mode === "media") {
+        const results = [];
+        for (const item of inputs) {
+          results.push(await this.localRuntime.embedMedia(item));
+        }
+        return results;
+      }
+      const vectors = await this.localRuntime.embedText(inputs);
+      if (!Array.isArray(vectors) || vectors.length !== inputs.length) {
+        throw codedError("EMBEDDING_FAILED", "Local embed runtime returned mismatched vector count");
+      }
+      return vectors;
+    }
+
+    if (backend.kind === "openai" && mode === "media") {
+      throw codedError("EMBEDDING_MEDIA_UNSUPPORTED", "OpenAI embeddings endpoint supports text only (media embeddings unsupported)");
+    }
+
     if (backend.kind === "google") {
       const results = [];
       for (const item of inputs) {
-        const text = typeof item === "string" ? item : JSON.stringify(item);
-        const response = await this.fetchImpl(`${backend.url}?key=${encodeURIComponent(backend.apiKey)}`, {
+        const parts = mode === "media"
+          ? [{ inlineData: { mimeType: item.mimeType, data: item.base64 } }]
+          : [{ text: typeof item === "string" ? item : JSON.stringify(item) }];
+        const endpointUrl = backend.apiKey
+          ? `${backend.url}${backend.url.includes("?") ? "&" : "?"}key=${encodeURIComponent(backend.apiKey)}`
+          : backend.url;
+        const response = await this.fetchImpl(endpointUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             model: backend.model,
-            content: { parts: [{ text }] },
+            content: { parts },
             outputDimensionality: backend.requestDimensions ?? this.dimensions,
           }),
           signal: AbortSignal.timeout(this.timeoutMs),
         });
         if (!response.ok) {
           const detail = (await response.text().catch(() => "")).slice(0, 240);
+          if (mode === "media" && (response.status === 400 || response.status === 415 || response.status === 422 || response.status === 501)) {
+            throw codedError("EMBEDDING_MEDIA_UNSUPPORTED", `Google embedding media unsupported (HTTP ${response.status}): ${detail}`);
+          }
           throw codedError("EMBEDDING_FAILED", `Google embedding HTTP ${response.status}: ${detail}`);
         }
         const payload = await response.json();
@@ -270,13 +417,24 @@ export class EmbeddingClient {
 
     const headers = { "Content-Type": "application/json" };
     if (backend.apiKey) headers.Authorization = `Bearer ${backend.apiKey}`;
-    const body = backend.kind === "openai"
-      ? {
-          model: backend.model,
-          input: inputs,
-          ...(backend.requestDimensions ? { dimensions: backend.requestDimensions } : {}),
-        }
-      : { model: backend.model, input: inputs.length === 1 ? inputs[0] : inputs };
+    let body;
+    if (backend.kind === "openai") {
+      body = {
+        model: backend.model,
+        input: inputs,
+        ...(backend.requestDimensions ? { dimensions: backend.requestDimensions } : {}),
+      };
+    } else if (mode === "media") {
+      const allImages = inputs.every((item) => String(item?.mimeType ?? "").startsWith("image/"));
+      body = allImages
+        ? { model: backend.model, input: "", images: inputs.map((item) => item.base64) }
+        : {
+            model: backend.model,
+            input: inputs.map((item) => ({ mime_type: item.mimeType, data: item.base64 })),
+          };
+    } else {
+      body = { model: backend.model, input: inputs.length === 1 ? inputs[0] : inputs };
+    }
 
     const response = await this.fetchImpl(backend.url, {
       method: "POST",
@@ -286,6 +444,9 @@ export class EmbeddingClient {
     });
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).slice(0, 240);
+      if (mode === "media" && (response.status === 400 || response.status === 415 || response.status === 422 || response.status === 501)) {
+        throw codedError("EMBEDDING_MEDIA_UNSUPPORTED", `Ollama endpoint does not support media embedding (HTTP ${response.status}): ${detail}`);
+      }
       throw codedError("EMBEDDING_FAILED", `Embedding endpoint HTTP ${response.status}: ${detail}`);
     }
     const payload = await response.json();
@@ -297,21 +458,39 @@ export class EmbeddingClient {
     throw codedError("EMBEDDING_FAILED", "Unrecognized embedding response format");
   }
 
+  async modelTag() {
+    const backend = await this.resolveBackend().catch(() => null);
+    if (!backend) return null;
+    return `${backend.kind}:${backend.model}`;
+  }
+
   async embedDocument({ title = "", text = "" } = {}) {
     const input = formatDocumentInput({ title, text });
     const [vec] = await this._callEndpoint([input], { mode: "document" });
-    return { ...toDualVectors(vec, this.dimensions), input };
+    const embModel = await this.modelTag();
+    return { ...toDualVectors(vec, this.dimensions), input, embModel };
   }
 
   async embedQuery(probe, { task = "search" } = {}) {
     const input = formatQueryInput(probe, { task });
     const [vec] = await this._callEndpoint([input], { mode: "query" });
-    return { ...toDualVectors(vec, this.dimensions), input };
+    const embModel = await this.modelTag();
+    return { ...toDualVectors(vec, this.dimensions), input, embModel };
   }
 
-  async embedMedia({ mediaPath = null, mimeType = null, bytes = null } = {}) {
-    const mediaPayload = formatEmbeddingInput({ mode: "media", media: { mediaPath, mimeType, bytes } });
+  async embedMedia({ mediaPath = null, mimeType = null, bytes = null, maxBytes = MAX_MEDIA_BYTES } = {}) {
+    const resolvedMime = detectMimeType(mediaPath, mimeType);
+    if (!resolvedMime) {
+      throw codedError("INVALID_MEDIA", "Unable to determine mimeType for media embedding; specify mimeType or a supported file extension");
+    }
+    const buf = await resolveMediaBytes({ mediaPath, bytes, maxBytes });
+    const base64 = buf.toString("base64");
+    const mediaPayload = formatEmbeddingInput({
+      mode: "media",
+      media: { mediaPath, mimeType: resolvedMime, bytes: buf, base64 },
+    });
     const [vec] = await this._callEndpoint([mediaPayload], { mode: "media" });
-    return toDualVectors(vec, this.dimensions);
+    const embModel = await this.modelTag();
+    return { ...toDualVectors(vec, this.dimensions), mimeType: resolvedMime, bytes: buf.length, embModel };
   }
 }

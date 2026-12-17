@@ -14,6 +14,7 @@ export type ToolStatusState = "running" | "done" | "error";
 export type ScheduleKind = "morning_brief" | "reminder" | "routine" | "consolidation";
 export type ActionCardStatus = "pending" | "accepted" | "dismissed";
 export type AttachmentKind = "image" | "audio" | "video" | "file";
+export type MandateStatus = "active" | "revoked" | "expired";
 
 export interface NodeStatus {
   nodeId: string;
@@ -230,4 +231,50 @@ export interface HarnessInfo {
   preferredForWorkers: boolean;
   brainFallback: boolean;
   authHint?: string;
+}
+
+export interface StandingMandate {
+  mandateId: string;
+  title: string;
+  description?: string;
+  kind: string;
+  agentId?: string;
+  scopePrefix?: string;
+  maxRunsPerWindow: number;
+  windowMs: number;
+  maxSpendUsd?: number;
+  spentUsd: number;
+  status: MandateStatus;
+  expiresAt?: string;
+  createdAt: string;
+  revokedAt?: string;
+}
+
+export interface MandateAuditEntry {
+  auditId: string;
+  mandateId: string;
+  approvalId?: string;
+  agentId?: string;
+  kind: string;
+  targetPath?: string;
+  spendUsd: number;
+  outcome: string;
+  at: string;
+}
+
+export interface EnvironmentInfo {
+  environmentId: string;
+  name: string;
+  place: string;
+  protocolVersion: string;
+  version: string;
+  wsPath: string;
+  nodeWsPath: string;
+  relayUrl?: string;
+}
+
+export interface WsTicketResponse {
+  ticket: string;
+  expiresAt: string;
+  wsPath: string;
 }

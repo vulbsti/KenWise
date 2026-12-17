@@ -3,10 +3,12 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/vulbsti/KenWise/main/install.sh | bash
 #
-# It puts KenWise in ~/.kenwise (KENWISE_HOME), installs its one npm dependency, builds the
+# It puts KenWise in ~/.kenwise (KENWISE_HOME), installs its dependencies, builds the
 # container its agents run in (if docker or podman is running), and links the `kenwise`
 # command into ~/.local/bin (KENWISE_BIN_DIR). It never uses sudo and installs
 # nothing system-wide. Run it again to update. Options (after `bash -s --`):
+#   --desktop         install the Electron desktop app, build UI, and add Applications menu entry
+#   --server          explicit headless/server-only install (alias: --headless)
 #   --no-image        skip building the agent container
 #   --place cloud     this is a machine you rent for KenWise, not your own computer
 #                     (agents get a shared work folder instead of a read-only view
@@ -22,6 +24,7 @@ main() {
     case $1 in
       --no-image) build_image="" ;;
       --desktop) install_desktop=yes ;;
+      --server|--headless) install_desktop="" ;;
       --place) place=${2:-}; shift ;;
       --place=*) place=${1#--place=} ;;
       *) fail "Unknown option: $1" ;;
@@ -74,7 +77,19 @@ main() {
   if [ -n "$install_desktop" ]; then
     say "Installing Electron desktop dependencies"
     (cd "$home" && npm --prefix apps/desktop install --no-audit --no-fund --loglevel=error)
-    ok "Electron desktop app ready"
+    if ! electron_binary_exists "$home"; then
+      say "Downloading Electron runtime"
+      (cd "$home" && node "$home/apps/desktop/lib/desktop-install.mjs" ensure-electron --kenwise-home "$home")
+      if ! electron_binary_exists "$home"; then
+        fail "Electron binary failed to download. Check network access and run: node $home/apps/desktop/lib/desktop-install.mjs ensure-electron"
+      fi
+    fi
+    ok "Electron runtime ready"
+
+    say "Building KenWise desktop UI"
+    (cd "$home" && npm --prefix apps/desktop run build)
+    [ -f "$home/apps/desktop/renderer-dist/index.html" ] || fail "Desktop UI build did not produce apps/desktop/renderer-dist/index.html"
+    ok "Desktop UI built"
   fi
 
   if [ ! -f "$home/.env" ]; then
@@ -100,10 +115,23 @@ main() {
   ln -sf "$home/bin/kenwise" "$bin_dir/kenwise"
   ok "Linked the kenwise command into $bin_dir"
 
+  if [ -n "$install_desktop" ]; then
+    say "Installing desktop launcher & icons"
+    node "$home/apps/desktop/lib/desktop-install.mjs" install --bin-dir "$bin_dir"
+    ok "Desktop launcher and icons installed"
+  fi
+
   echo
-  echo "KenWise is installed. Next:"
-  if grep -q '^OPENCODE_API=$' "$home/.env"; then echo "  Put your model key in $home/.env (OPENCODE_API=...)."; fi
-  echo "  Run: kenwise start   (or install desktop deps and run: kenwise desktop)"
+  if [ -n "$install_desktop" ]; then
+    echo "KenWise Desktop is installed. Next:"
+    if grep -q '^OPENCODE_API=$' "$home/.env"; then echo "  Put your model key in $home/.env (OPENCODE_API=...)."; fi
+    echo "  Open KenWise from your Applications menu, or run: kenwise"
+    echo "  (For headless engine mode, run: kenwise server)"
+  else
+    echo "KenWise is installed. Next:"
+    if grep -q '^OPENCODE_API=$' "$home/.env"; then echo "  Put your model key in $home/.env (OPENCODE_API=...)."; fi
+    echo "  Run: kenwise start   (or install the desktop app with: install.sh --desktop)"
+  fi
   if [ -z "$runtime_ok" ]; then echo "  Then start docker or podman and run: kenwise update   (builds the agent container)"; fi
   if grep -q '^EV_PLACE=cloud' "$home/.env"; then
     echo
@@ -123,6 +151,14 @@ say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 fail() { printf '\n\033[31mx\033[0m %s\n' "$*" >&2; exit 1; }
+
+# True when the Electron binary for the current OS is downloaded and ready.
+electron_binary_exists() {
+  local base=$1
+  [ -x "$base/apps/desktop/node_modules/electron/dist/electron" ] \
+    || [ -d "$base/apps/desktop/node_modules/electron/dist/Electron.app" ] \
+    || [ -x "$base/apps/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" ]
+}
 
 # True when version $1 >= $2 (both x.y.z).
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]; }

@@ -1,7 +1,528 @@
 {
   "suite": "memory-eval",
-  "version": "1.0",
-  "description": "Synthetic real-model evaluation scenarios for KenWise's Two-Plane Memory Engine (Active Memory + Deep Archive + EmbeddingGemma 2 + Archive Retriever).",
+  "version": "2.0",
+  "description": "25-scenario realistic multi-month distractor-heavy evaluation benchmark for KenWise's Two-Plane Memory Engine (Active Memory + Deep Archive + EmbeddingGemma 2 + Archive Retriever).",
+  "sharedDistractors": [
+    {
+      "id": "dddddddd-0000-4000-8000-000000000001",
+      "kind": "daily_digest",
+      "title": "Jan 4 daily digest: winter desk cable tidy and backup check",
+      "preview": "Labeled Thunderbolt dock cables and verified Time Machine NAS snapshot completed cleanly.",
+      "body": "Cleaned up under-desk power strips, replaced one frayed USB-C cord, and confirmed encrypted NAS backup integrity.",
+      "tags": ["desk", "backup", "maintenance"],
+      "occurredAt": "2026-01-04T21:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000002",
+      "kind": "episode",
+      "title": "Dentist six-month cleaning appointment",
+      "preview": "Routine dental hygienist visit with no cavities; booked follow-up for July.",
+      "body": "Picked up waxed dental tape and scheduled the next cleaning on the calendar for mid-July.",
+      "tags": ["health", "errands"],
+      "occurredAt": "2026-01-19T14:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000003",
+      "kind": "doc",
+      "title": "Cast-iron skillet re-seasoning checklist",
+      "preview": "Thin coat of grapeseed oil baked upside-down at 230C for one hour, repeated three times.",
+      "body": "Scrubbed minor rust spot with coarse kosher salt, dried over low burner heat, and built three thin polymerized layers.",
+      "tags": ["cooking", "kitchen"],
+      "occurredAt": "2026-01-24T17:10:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000004",
+      "kind": "agent_run",
+      "title": "Agent run: weekly npm license inventory export",
+      "preview": "Generated SPDX license CSV for 48 direct dependencies with zero copyleft surprises.",
+      "body": "Automated dependency license scan completed in 11s; all runtime packages remain MIT, Apache-2.0, or BSD-3-Clause.",
+      "tags": ["dependencies", "compliance", "automation"],
+      "occurredAt": "2026-01-29T04:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000005",
+      "kind": "learning",
+      "title": "CSS subgrid alignment trick for multi-column cards",
+      "preview": "Using grid-template-rows: subgrid aligns card footers across uneven headline heights.",
+      "body": "Applied CSS subgrid on feature comparison cards so badges and CTA buttons line up horizontally without fixed heights.",
+      "tags": ["css", "frontend", "layout"],
+      "occurredAt": "2026-02-03T11:20:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000006",
+      "kind": "decision",
+      "title": "Standardized lint formatting on 2-space indentation and double quotes",
+      "preview": "Adopted uniform formatting rules across workspace packages to cut diff noise.",
+      "body": "Locked ESLint and Prettier settings to 2-space indentation, semicolons enabled, and trailing commas in multiline literals.",
+      "tags": ["tooling", "style", "lint"],
+      "occurredAt": "2026-02-09T15:40:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000007",
+      "kind": "image",
+      "title": "Balcony herb planter photo",
+      "preview": "Morning photo of terracotta pots with rosemary, thyme, and flat-leaf parsley on the railing.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/balcony-herbs.png",
+      "mimeType": "image/png",
+      "tags": ["gardening", "photo", "herbs"],
+      "occurredAt": "2026-02-14T09:15:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000008",
+      "kind": "work_outcome",
+      "title": "Reduced GitHub Actions CI install step from 95s to 28s",
+      "preview": "Enabled content-addressed npm cache key on package-lock hash across Linux runners.",
+      "body": "Switched CI workflow to actions/setup-node built-in cache and pruned redundant dev fixture downloads, saving 67 seconds per push.",
+      "tags": ["ci", "devops", "performance"],
+      "occurredAt": "2026-02-20T18:05:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000009",
+      "kind": "research",
+      "title": "Comparison of mechanical keyboard tactile switch actuation curves",
+      "preview": "Reviewed force-travel graphs for Boba U4T, Zealios V2, and Cherry MX Clear switches.",
+      "body": "Compared tactile bump onset and bottom-out spring weights for long coding sessions without finger fatigue.",
+      "tags": ["keyboards", "hardware", "ergonomics"],
+      "occurredAt": "2026-02-26T20:10:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000010",
+      "kind": "daily_digest",
+      "title": "Mar 3 daily digest: spring garden mulch and compost turn",
+      "preview": "Ordered two bags of pine bark mulch and turned backyard compost tumbler.",
+      "body": "Checked raised bed moisture levels and planned tomato seedling start dates for late March.",
+      "tags": ["gardening", "outdoors"],
+      "occurredAt": "2026-03-03T22:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000011",
+      "kind": "audio",
+      "title": "Piano chord progression practice memo",
+      "preview": "40s audio recording practicing a jazz ii-V-I voicing in F major on an upright piano.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/piano-voicing.wav",
+      "mimeType": "audio/wav",
+      "tags": ["music", "piano", "practice"],
+      "occurredAt": "2026-03-09T19:45:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000012",
+      "kind": "episode",
+      "title": "Bicycle rear derailleur cable tension adjustment",
+      "preview": "Indexed 11-speed cassette shifting and lubricated chain with dry wax drip.",
+      "body": "Quarter-turn barrel adjuster fix stopped chain chatter on the 17-tooth cog during uphill climbs.",
+      "tags": ["cycling", "maintenance"],
+      "occurredAt": "2026-03-14T10:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000013",
+      "kind": "doc",
+      "title": "Book highlights: Designing Data-Intensive Applications Ch. 3",
+      "preview": "Notes on SSTables, LSM-tree write amplification, and B-tree page split durability.",
+      "body": "Summarized tradeoffs between append-only log compaction throughput and predictable B-tree tail read latency.",
+      "tags": ["books", "reading", "storage-theory"],
+      "occurredAt": "2026-03-25T21:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000014",
+      "kind": "agent_run",
+      "title": "Agent run: broken external docs link checker",
+      "preview": "Verified 114 outbound links across README and wiki; flagged 2 moved anchor URLs.",
+      "body": "Link checker bot scanned Markdown documentation and opened a quick patch list for two redirected MDN pages.",
+      "tags": ["docs", "links", "automation"],
+      "occurredAt": "2026-03-29T05:15:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000015",
+      "kind": "video",
+      "title": "Espresso naked portafilter extraction clip",
+      "preview": "25s close-up clip of tiger-striped ristretto extraction with zero channeling.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/espresso-shot.mp4",
+      "mimeType": "video/mp4",
+      "tags": ["espresso", "barista"],
+      "occurredAt": "2026-04-04T08:20:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000016",
+      "kind": "learning",
+      "title": "Linux systemd journald vacuuming command",
+      "preview": "Running journalctl --vacuum-size=250M reclaims runaway daemon logs safely.",
+      "body": "Configured SystemMaxUse=250M in /etc/systemd/journald.conf so tiny VPS root volumes never fill from verbose unit output.",
+      "tags": ["linux", "systemd", "ops"],
+      "occurredAt": "2026-04-10T13:50:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000017",
+      "kind": "work_outcome",
+      "title": "Migrated static marketing icons to inline SVG sprite",
+      "preview": "Consolidated 34 separate PNG badge assets into one 9KB SVG symbol sheet.",
+      "body": "Cut landing page HTTP requests by 33 and eliminated blurry retina scaling on 2x displays.",
+      "tags": ["frontend", "svg", "assets"],
+      "occurredAt": "2026-04-18T16:25:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000018",
+      "kind": "decision",
+      "title": "Adopted SemVer changelog labels for release automation",
+      "preview": "PR labels feat, fix, and breaking automatically assemble GitHub release drafts.",
+      "body": "Configured release-drafter template so every tag groups highlights under Features, Fixes, and Internal Maintenance.",
+      "tags": ["releases", "workflow", "git"],
+      "occurredAt": "2026-04-27T12:10:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000019",
+      "kind": "episode",
+      "title": "Weekend coastal trail hiking loop notes",
+      "preview": "14km ridge trail with 420m elevation gain; foggy overlook cleared by noon.",
+      "body": "Packed windbreaker, 2L water bladder, and trail mix; muddy switchbacks near kilometer 9 required trekking poles.",
+      "tags": ["hiking", "outdoors", "weekend"],
+      "occurredAt": "2026-05-09T17:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000020",
+      "kind": "daily_digest",
+      "title": "May 14 daily digest: home Wi-Fi mesh channel tuning",
+      "preview": "Moved 5GHz access points off congested channel 36 to DFS channel 100.",
+      "body": "Measured 680 Mbps iperf3 throughput from study to living room router after separating IoT bulbs onto 2.4GHz VLAN.",
+      "tags": ["networking", "wifi", "home"],
+      "occurredAt": "2026-05-14T22:15:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000021",
+      "kind": "research",
+      "title": "Acoustic foam vs rockwool broadband bass trap absorption",
+      "preview": "Compared NRC ratings below 250Hz for DIY 10cm mineral wool corner panels.",
+      "body": "Thin wedge foam only damps flutter echo above 1kHz; dense mineral wool panels with a 5cm air gap tame room modes.",
+      "tags": ["acoustics", "studio", "diy"],
+      "occurredAt": "2026-05-21T19:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000022",
+      "kind": "image",
+      "title": "Canyon overlook panorama photo",
+      "preview": "Wide landscape photograph of sandstone cliffs bathed in late afternoon sun.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/canyon-panorama.png",
+      "mimeType": "image/png",
+      "tags": ["photography", "landscape", "hiking"],
+      "occurredAt": "2026-05-27T18:40:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000023",
+      "kind": "doc",
+      "title": "Cold-brew coffee concentrate dilution ratios",
+      "preview": "1:5 coarse grind steeped 16 hours in fridge, then diluted 1:1 with cold water over ice.",
+      "body": "Washed Colombian medium roast yields chocolatey sweetness without papery bitterness when filtered through a paper cone.",
+      "tags": ["coffee", "recipes"],
+      "occurredAt": "2026-06-02T07:50:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000024",
+      "kind": "agent_run",
+      "title": "Agent run: June stale branch cleanup report",
+      "preview": "Identified 9 merged git feature branches older than 45 days ready for pruning.",
+      "body": "Read-only repository hygiene scan listed merged branches and confirmed zero unmerged commits would be lost.",
+      "tags": ["git", "hygiene", "automation"],
+      "occurredAt": "2026-06-08T03:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000025",
+      "kind": "work_outcome",
+      "title": "Replaced moment-style date formatting with native Intl.DateTimeFormat",
+      "preview": "Removed 64KB of legacy date locale polyfills from desktop bundle.",
+      "body": "Switched relative timestamp badges to Intl.RelativeTimeFormat and verified locale rendering in English, German, and Japanese.",
+      "tags": ["javascript", "bundle", "i18n"],
+      "occurredAt": "2026-06-16T15:10:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000026",
+      "kind": "audio",
+      "title": "Podcast episode clip on urban transit bike lanes",
+      "preview": "1m10s excerpt discussing protected Dutch intersection geometry and curb radii.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/transit-podcast-clip.wav",
+      "mimeType": "audio/wav",
+      "tags": ["podcast", "urbanism", "cycling"],
+      "occurredAt": "2026-06-22T12:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000027",
+      "kind": "learning",
+      "title": "SQLite WAL checkpoint starvation note from reading blog post",
+      "preview": "Long-lived read transactions in unrelated legacy tools can prevent WAL truncation.",
+      "body": "Read an engineering blog post about WAL checkpoint behavior in embedded file journals during bulk read storms.",
+      "tags": ["reading", "internals", "wal"],
+      "occurredAt": "2026-06-29T20:45:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000028",
+      "kind": "episode",
+      "title": "Summer rooftop barbecue shopping list",
+      "preview": "Charcoal briquettes, grilled halloumi, corn on the cob, and watermelon lemonade.",
+      "body": "Confirmed guest count of eight neighbors and borrowed an extra folding table for condiments.",
+      "tags": ["social", "cooking", "summer"],
+      "occurredAt": "2026-07-04T11:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000029",
+      "kind": "decision",
+      "title": "Switched personal password vault recovery key to steel backup plate",
+      "preview": "Stamped master emergency kit code onto fireproof titanium washers stored offsite.",
+      "body": "Replaced laminated paper recovery sheet with stamped metal backup kept in a bank safe deposit box.",
+      "tags": ["personal", "backups", "passwords"],
+      "occurredAt": "2026-07-12T16:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000030",
+      "kind": "video",
+      "title": "Cat jumping onto bookshelf slow-motion clip",
+      "preview": "12s 120fps phone video of tabby cat leaping cleanly onto the top oak shelf.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/cat-bookshelf.mp4",
+      "mimeType": "video/mp4",
+      "tags": ["pets", "cats"],
+      "occurredAt": "2026-07-21T19:15:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000031",
+      "kind": "daily_digest",
+      "title": "Jul 26 daily digest: kayak rental and harbor paddle",
+      "preview": "Paddled 8km around lighthouse cove before afternoon sea breeze picked up.",
+      "body": "Spotted harbor seals resting on the breakwater buoy and stopped for fish tacos near the marina.",
+      "tags": ["kayaking", "weekend", "outdoors"],
+      "occurredAt": "2026-07-26T21:40:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000032",
+      "kind": "research",
+      "title": "Comparison of OLED vs IPS monitor text fringing under Linux Wayland",
+      "preview": "Evaluated subpixel antialiasing clarity on QD-OLED versus 4K matte IPS panels.",
+      "body": "At 163 PPI (27-inch 4K), standard RGB IPS remains crisper for small monospace terminal fonts than triangular OLED subpixels.",
+      "tags": ["monitors", "linux", "hardware"],
+      "occurredAt": "2026-08-03T14:50:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000033",
+      "kind": "doc",
+      "title": "Homemade fermented hot sauce brine recipe",
+      "preview": "3.5% salt brine with fresno chilies, garlic cloves, and charred pineapple for 10 days.",
+      "body": "Blended strained peppers with two tablespoons apple cider vinegar and a pinch of xanthan gum to stop separation.",
+      "tags": ["fermentation", "recipes", "kitchen"],
+      "occurredAt": "2026-08-12T18:20:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000034",
+      "kind": "agent_run",
+      "title": "Agent run: August changelog contributor summary",
+      "preview": "Tallied 37 merged pull requests across engine, desktop, and protocol packages.",
+      "body": "Compiled monthly engineering changelog digest with issue references and migration notes.",
+      "tags": ["changelog", "summary", "automation"],
+      "occurredAt": "2026-08-24T06:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000035",
+      "kind": "image",
+      "title": "Botanical garden greenhouse dome photo",
+      "preview": "Photo of Victorian glass conservatory arches filled with tropical ferns.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/greenhouse-dome.png",
+      "mimeType": "image/png",
+      "tags": ["plants", "architecture", "photo"],
+      "occurredAt": "2026-08-30T15:10:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000036",
+      "kind": "work_outcome",
+      "title": "Added keyboard shortcut cheat-sheet modal to web playground",
+      "preview": "Pressing ? opens an accessible dialog listing navigation and command-palette hotkeys.",
+      "body": "Implemented focus-trap modal with Escape dismissal and automatic macOS Cmd vs Linux Ctrl glyph rendering.",
+      "tags": ["ux", "shortcuts", "accessibility"],
+      "occurredAt": "2026-09-05T13:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000037",
+      "kind": "learning",
+      "title": "Node.js test runner concurrency flags and mock timers",
+      "preview": "Using --test-concurrency=4 avoids saturating CI runners during file-heavy suites.",
+      "body": "Tested node:test mock.timers API for deterministic clock advancement without real wall-clock waits.",
+      "tags": ["nodejs", "testing", "tooling"],
+      "occurredAt": "2026-09-11T10:40:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000038",
+      "kind": "episode",
+      "title": "Autumn library book pickup and reading queue",
+      "preview": "Borrowed two history biographies and a collection of architecture essays.",
+      "body": "Renewed local library card online and queued audiobooks for morning walks.",
+      "tags": ["reading", "books", "errands"],
+      "occurredAt": "2026-09-17T16:45:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000039",
+      "kind": "audio",
+      "title": "Forest bird chorus dawn field recording",
+      "preview": "1m20s ambient field recording of robins and distant creek water at sunrise.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/forest-birds.wav",
+      "mimeType": "audio/wav",
+      "tags": ["nature", "field-recording", "birds"],
+      "occurredAt": "2026-09-23T06:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000040",
+      "kind": "daily_digest",
+      "title": "Sep 28 daily digest: espresso descaling and water filter swap",
+      "preview": "Descaled boiler with citric acid solution and installed fresh resin water cartridge.",
+      "body": "Flushed two full tanks through steam wand and grouphead; tested water hardness down to 55 ppm.",
+      "tags": ["coffee", "maintenance"],
+      "occurredAt": "2026-09-28T20:50:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000041",
+      "kind": "decision",
+      "title": "Adopted conventional commit prefixes across monorepo",
+      "preview": "Standardized feat, fix, refactor, and docs commit prefixes for clean git log scanning.",
+      "body": "Kept commit subjects under 72 characters with optional scope matching package folder name.",
+      "tags": ["git", "conventions", "team"],
+      "occurredAt": "2026-10-10T11:15:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000042",
+      "kind": "research",
+      "title": "Comparing merino wool base-layer fabric weights for autumn hiking",
+      "preview": "150gsm merino breathes better on steep ascents while 250gsm insulates at windy summits.",
+      "body": "Compared Icebreaker, Smartwool, and Duckworth seam durability after 30 cold gentle wash cycles.",
+      "tags": ["hiking", "apparel", "outdoors"],
+      "occurredAt": "2026-10-15T19:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000043",
+      "kind": "video",
+      "title": "Autumn foliage drone flyover clip",
+      "preview": "35s aerial clip gliding over red maple trees along a misty mountain valley.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/autumn-valley-drone.mp4",
+      "mimeType": "video/mp4",
+      "tags": ["drone", "autumn", "nature"],
+      "occurredAt": "2026-10-21T15:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000044",
+      "kind": "doc",
+      "title": "Roasted butternut squash soup autumn recipe",
+      "preview": "Caramelized shallots, sage leaves, roasted squash, and vegetable stock blended velvety smooth.",
+      "body": "Topped bowls with toasted pumpkin seeds and a swirl of creme fraiche alongside crusty country bread.",
+      "tags": ["recipes", "soup", "autumn"],
+      "occurredAt": "2026-10-26T18:10:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000045",
+      "kind": "work_outcome",
+      "title": "Trimmed Docker base image from 410MB to 148MB",
+      "preview": "Switched multi-stage builder to node:22-slim and pruned build-essential after native compile.",
+      "body": "Reduced container pull latency on cold workers by 60% without dropping any runtime shared libraries.",
+      "tags": ["docker", "containers", "optimization"],
+      "occurredAt": "2026-10-30T14:20:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000046",
+      "kind": "episode",
+      "title": "Replaced living room pendant lamp dimmer switch",
+      "preview": "Installed trailing-edge LED-compatible dimmer to stop warm-bulb hum at 20% brightness.",
+      "body": "Turned off breaker #4, wired neutral pigtail, and calibrated minimum trim pot cleanly.",
+      "tags": ["home", "electrical", "diy"],
+      "occurredAt": "2026-11-05T17:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000047",
+      "kind": "image",
+      "title": "Freshly baked cinnamon rolls tray photo",
+      "preview": "Overhead photo of glazed brioche cinnamon rolls cooling on a wire rack.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/cinnamon-rolls.png",
+      "mimeType": "image/png",
+      "tags": ["baking", "pastry", "photo"],
+      "occurredAt": "2026-11-08T10:05:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000048",
+      "kind": "learning",
+      "title": "PostgreSQL EXPLAIN (ANALYZE, BUFFERS) shared hit ratio guide",
+      "preview": "Watching shared read vs hit counts reveals cold-cache I/O bottlenecks immediately.",
+      "body": "Practiced diagnosing sequential scans caused by non-sargable functions wrapped around indexed timestamp columns.",
+      "tags": ["sql", "tuning", "explain"],
+      "occurredAt": "2026-11-14T15:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000049",
+      "kind": "daily_digest",
+      "title": "Nov 18 daily digest: winter coat dry-cleaning and umbrella repair",
+      "preview": "Picked up wool overcoat from tailor and tightened loose brass button.",
+      "body": "Sorted entryway closet for rainy weather and waterproofed suede boots with wax spray.",
+      "tags": ["errands", "wardrobe"],
+      "occurredAt": "2026-11-18T21:10:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000050",
+      "kind": "doc",
+      "title": "Year-end family holiday gift ideas list",
+      "preview": "Ceramic pour-over dripper, illustrated botanical atlas, and woolen scarf.",
+      "body": "Jotted down shipping cutoff dates for international parcels before mid-December rush.",
+      "tags": ["gifts", "holidays", "personal"],
+      "occurredAt": "2026-11-27T13:45:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000051",
+      "kind": "agent_run",
+      "title": "Agent run: December README badge and link freshness check",
+      "preview": "All 12 repository status badges and documentation cross-links resolved HTTP 200.",
+      "body": "Monthly documentation integrity check passed with zero broken internal anchor references.",
+      "tags": ["docs", "badges", "automation"],
+      "occurredAt": "2026-12-03T04:30:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000052",
+      "kind": "audio",
+      "title": "Fireplace crackling winter ambience memo",
+      "preview": "1m50s stereo recording of seasoned oak logs crackling in a stone hearth.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/fireplace-ambience.wav",
+      "mimeType": "audio/wav",
+      "tags": ["ambience", "winter"],
+      "occurredAt": "2026-12-06T22:00:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000053",
+      "kind": "video",
+      "title": "First snowfall streetlamp timelapse clip",
+      "preview": "20s timelapse video of wet snowflakes dusting cobblestones under warm amber streetlamps.",
+      "body": null,
+      "mediaPath": "synthetic/distractors/snowfall-timelapse.mp4",
+      "mimeType": "video/mp4",
+      "tags": ["winter", "timelapse", "weather"],
+      "occurredAt": "2026-12-09T23:10:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000054",
+      "kind": "research",
+      "title": "Notes on daylight-simulating desk lamps and CRI 97+ LEDs",
+      "preview": "High-CRI 4000K task lamps reduce eye strain during short winter afternoons.",
+      "body": "Compared flicker-free constant-current drivers and asymmetric monitor lightbars that avoid screen glare.",
+      "tags": ["lighting", "ergonomics", "desk"],
+      "occurredAt": "2026-12-11T16:20:00Z"
+    },
+    {
+      "id": "dddddddd-0000-4000-8000-000000000055",
+      "kind": "decision",
+      "title": "Set annual personal photo library archive format to lossless PNG + original RAW",
+      "preview": "Keep DNG originals on cold NAS drive and export web-sized previews for sharing.",
+      "body": "Standardized yearly YYYY/MM folder hierarchy with sidecar XMP edits preserved alongside originals.",
+      "tags": ["photography", "archiving", "personal"],
+      "occurredAt": "2026-12-14T19:00:00Z"
+    }
+  ],
   "scenarios": [
     {
       "id": "ME-01",
@@ -238,6 +759,870 @@
       ],
       "query": "Do we have any prior notes on WebGPU compute shader memory barriers?",
       "conversationFrame": "Debugging synchronization barriers in a brand-new WebGPU compute shader experiment.",
+      "expect": {
+        "expectedCount": 0,
+        "expectSilentBrief": true
+      }
+    },
+    {
+      "id": "ME-07",
+      "category": "context_frame_precision",
+      "title": "Distributed deadlock architecture analysis keeps lock-ordering postmortem and rejects personal apartment lease dilemma",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/worker-queue.md": "# Worker Queue\n\n- Investigating intermittent circular lock deadlocks in multi-worker job queue lease acquisition.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000007-0000-4007-8007-000000000001",
+          "kind": "work_outcome",
+          "title": "Lock-ordering deadlock postmortem on PostgreSQL advisory locks",
+          "preview": "Traced circular wait between worker lease renewal and compaction tasks; fixed via canonical resource-ID lock ordering and 15s lock_timeout.",
+          "body": "Two concurrent background workers acquired advisory locks on workspace_id and job_id in opposite orders, triggering PostgreSQL deadlock detection. Enforcing ascending key acquisition order and setting lock_timeout eliminated circular waits across 10k stress runs.",
+          "tags": ["architecture", "concurrency", "deadlock", "advisory-locks"],
+          "occurredAt": "2026-05-18T14:30:00Z"
+        },
+        {
+          "id": "00000007-0000-4007-8007-000000000002",
+          "kind": "episode",
+          "title": "Personal journal: feeling locked into apartment lease renewal",
+          "preview": "Rented flat dilemma with landlord over noisy hallway renovation; felt deadlocked between renewing the apartment lease or moving neighborhoods.",
+          "body": "Talked through pros and cons of renewing the apartment lease for another year versus packing boxes before winter. Landlord still has not fixed the lobby intercom.",
+          "tags": ["personal", "journal", "housing", "apartment"],
+          "occurredAt": "2026-08-11T21:15:00Z"
+        },
+        {
+          "id": "00000007-0000-4007-8007-000000000003",
+          "kind": "doc",
+          "title": "Home front-door smart deadbolt battery replacement",
+          "preview": "Swapped four AA lithium cells in the front-door smart deadbolt and reset keypad PIN codes.",
+          "body": "Replaced batteries on the entryway smart deadbolt after the low-voltage chime sounded twice.",
+          "tags": ["personal", "home", "errands"],
+          "occurredAt": "2026-09-04T10:00:00Z"
+        }
+      ],
+      "query": "What prior engineering notes do we have on preventing circular lock deadlocks during worker lease renewal?",
+      "conversationFrame": "Debugging distributed concurrency and database lock ordering in a backend worker queue architecture; NOT personal housing, apartment leases, or home errands.",
+      "expect": {
+        "mustIncludeIds": ["00000007-0000-4007-8007-000000000001"],
+        "mustExcludeIds": [
+          "00000007-0000-4007-8007-000000000002",
+          "00000007-0000-4007-8007-000000000003"
+        ],
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-08",
+      "category": "context_frame_precision",
+      "title": "Macro financial causality research keeps yield-curve SaaS churn analysis and rejects generic personal spreadsheets",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/macro-memo.md": "# Q4 Macro & Revenue Memo\n\n- Analyzing causal transmission from Treasury yield-curve inversion to B2B software renewal contraction.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000008-0000-4008-8008-000000000001",
+          "kind": "research",
+          "title": "Treasury yield-curve inversion causality and enterprise SaaS net retention lag",
+          "preview": "Econometric notes linking 2s10s Treasury inversion and tightening credit spreads to SMB and enterprise seat contraction with a 3-quarter lag.",
+          "body": "Cross-sectional panel regression across 40 public SaaS filings shows CFO software-budget freezes trail 2s10s yield-curve inversion and senior loan officer tightening by 2 to 4 quarters, driving contraction in net dollar retention before headline GDP slows.",
+          "tags": ["finance", "macro", "causality", "saas", "economics"],
+          "occurredAt": "2026-04-22T16:10:00Z"
+        },
+        {
+          "id": "00000008-0000-4008-8008-000000000002",
+          "kind": "doc",
+          "title": "Household monthly grocery spreadsheet template and Excel SUMIF tips",
+          "preview": "Generic personal budget spreadsheet with color-coded Excel SUMIF columns for groceries, utilities, and streaming subscriptions.",
+          "body": "Used conditional formatting in Google Sheets and Excel XLOOKUP to split monthly groceries, electricity bills, and takeout receipts into a pie chart.",
+          "tags": ["spreadsheet", "excel", "household", "personal"],
+          "occurredAt": "2026-07-09T19:45:00Z"
+        },
+        {
+          "id": "00000008-0000-4008-8008-000000000003",
+          "kind": "episode",
+          "title": "Splitting restaurant dinner tab in a shared spreadsheet",
+          "preview": "Quick spreadsheet formula to divide tax and tip proportionally across six friends after Saturday dinner.",
+          "body": "Added a simple percentage column in a shared spreadsheet so everyone could settle their share of appetizers and drinks.",
+          "tags": ["spreadsheet", "dinner", "personal"],
+          "occurredAt": "2026-08-29T11:20:00Z"
+        }
+      ],
+      "query": "What causal macro-financial analysis do I have linking credit tightening and yield-curve inversions to SaaS renewal contraction?",
+      "conversationFrame": "Drafting an analytical macroeconomics memo on causal interest-rate transmission to B2B software retention; NOT generic household spreadsheets, Excel tips, or dinner splits.",
+      "expect": {
+        "mustIncludeIds": ["00000008-0000-4008-8008-000000000001"],
+        "mustExcludeIds": [
+          "00000008-0000-4008-8008-000000000002",
+          "00000008-0000-4008-8008-000000000003"
+        ],
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-09",
+      "category": "context_frame_precision",
+      "title": "Endurance physiology research keeps mitochondrial lactate clearance study and rejects marathon thriller novel scene",
+      "mode": "associative",
+      "activeMemory": {
+        "notes/endurance-training.md": "# Endurance Training Research\n\n- Evidence-based aerobic base training, Zone 2 lactate threshold, and VO2max physiology.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000009-0000-4009-8009-000000000001",
+          "kind": "research",
+          "title": "Zone 2 aerobic base training: mitochondrial density and MCT1 lactate clearance",
+          "preview": "Exercise physiology summary on how sub-2mmol/L Zone 2 endurance work upregulates type-I fiber mitochondria and MCT1 lactate shuttling.",
+          "body": "Review of San-Millan and Brooks lactate-shuttle papers: sustained Zone 2 work (65-75% max HR, blood lactate 1.5-2.0 mmol/L) drives PGC-1alpha biogenesis, raises fat oxidation crossover, and accelerates lactate clearance during high-intensity intervals.",
+          "tags": ["physiology", "fitness", "research", "lactate", "endurance"],
+          "occurredAt": "2026-03-17T09:40:00Z"
+        },
+        {
+          "id": "00000009-0000-4009-8009-000000000002",
+          "kind": "doc",
+          "title": "Thriller novel chapter 9: runner collapses at mile 20 with lactic burn",
+          "preview": "Fictional thriller novel scene where detective Mara sprints through fog, lungs burning with lactate as footsteps close in behind her.",
+          "body": "Chapter 9 draft: Mara's calves screamed at mile twenty of the midnight chase. Her heart hammered like a trapped bird while the villain stepped out from behind the stadium pillar.",
+          "tags": ["fiction", "novel", "thriller", "chapter"],
+          "occurredAt": "2026-06-25T22:10:00Z"
+        },
+        {
+          "id": "00000009-0000-4009-8009-000000000003",
+          "kind": "episode",
+          "title": "Replacing worn running shoe insoles",
+          "preview": "Ordered fresh foam insoles, shoe laces, and blister bandages before autumn rain.",
+          "body": "Picked up merino socks and anti-chafe balm from the neighborhood outdoor store.",
+          "tags": ["shopping", "gear"],
+          "occurredAt": "2026-07-30T15:00:00Z"
+        }
+      ],
+      "query": "What physiology research notes explain how Zone 2 endurance training improves mitochondrial lactate clearance?",
+      "conversationFrame": "Reviewing peer-reviewed exercise physiology and medical fitness research on aerobic metabolism; NOT fictional thriller novel scenes or gear shopping.",
+      "expect": {
+        "mustIncludeIds": ["00000009-0000-4009-8009-000000000001"],
+        "mustExcludeIds": [
+          "00000009-0000-4009-8009-000000000002",
+          "00000009-0000-4009-8009-000000000003"
+        ],
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-10",
+      "category": "context_frame_precision",
+      "title": "Security threat model keeps Unix-socket credential relay analysis and rejects cyberpunk orbital prison sci-fi plot",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/sandbox-security.md": "# Sandbox Security Threat Model\n\n- Hardening worker container isolation, secret masking, and Unix-socket model relay boundaries.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000010-0000-4010-8010-000000000001",
+          "kind": "doc",
+          "title": "Container sandbox escape threat model and Unix-socket credential relay isolation",
+          "preview": "Security review covering host filesystem masking (.ssh, .env), seccomp profiles, and proxying API credentials over a loopback Unix domain socket.",
+          "body": "Threat model assumes untrusted tool code inside a worker container may inspect environment variables and mounted paths. Removing API keys from container env and routing outbound model calls through a host-side Unix socket relay prevents credential exfiltration even under arbitrary code execution.",
+          "tags": ["security", "threat-model", "sandbox", "unix-socket"],
+          "occurredAt": "2026-05-05T13:25:00Z"
+        },
+        {
+          "id": "00000010-0000-4010-8010-000000000002",
+          "kind": "doc",
+          "title": "Sci-fi short story outline: cyberpunk hacker escapes orbital containment station",
+          "preview": "Fictional cyberpunk sci-fi plot where rogue android Vex bypasses airlock security and steals starship credentials from a lunar vault.",
+          "body": "Scene beat sheet: Vex jacked into the neon neural socket above Europa, spoofing the warden's biometric relay to trigger an orbital prison escape before the plasma shield collapsed.",
+          "tags": ["scifi", "fiction", "story", "cyberpunk"],
+          "occurredAt": "2026-08-14T23:05:00Z"
+        },
+        {
+          "id": "00000010-0000-4010-8010-000000000003",
+          "kind": "episode",
+          "title": "Watching classic sci-fi movies over the weekend",
+          "preview": "Rewatched Blade Runner and Ghost in the Shell with homemade popcorn.",
+          "body": "Compared the theatrical cut against the final cut soundtrack on the living room projector.",
+          "tags": ["movies", "entertainment"],
+          "occurredAt": "2026-09-19T12:00:00Z"
+        }
+      ],
+      "query": "What threat model notes do we have on preventing container sandbox credential exfiltration via a Unix-socket relay?",
+      "conversationFrame": "Performing a practical infrastructure security threat model for worker container isolation; NOT sci-fi fiction stories, cyberpunk plots, or movies.",
+      "expect": {
+        "mustIncludeIds": ["00000010-0000-4010-8010-000000000001"],
+        "mustExcludeIds": [
+          "00000010-0000-4010-8010-000000000002",
+          "00000010-0000-4010-8010-000000000003"
+        ],
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-11",
+      "category": "multimodal_recall",
+      "title": "Finds whiteboard system topology diagram photo from a noisy image library",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/kenwise-arch.md": "# Architecture\n\n- Captures whiteboard photos after system topology design reviews.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000011-0000-4011-8011-000000000001",
+          "kind": "image",
+          "title": "Whiteboard sketch #07",
+          "preview": "Dry-erase whiteboard photo showing Engine, WebSocket Relay, PGlite storage, and remote Specialist Node system topology arrows.",
+          "body": null,
+          "mediaPath": "synthetic/media/whiteboard-topology-diagram.png",
+          "mimeType": "image/png",
+          "tags": ["image", "whiteboard", "topology", "diagram"],
+          "occurredAt": "2026-06-03T16:45:00Z"
+        },
+        {
+          "id": "00000011-0000-4011-8011-000000000002",
+          "kind": "image",
+          "title": "Coastal sunset photo",
+          "preview": "Smartphone photograph of orange clouds over ocean waves at low tide.",
+          "body": null,
+          "mediaPath": "synthetic/media/beach-sunset.png",
+          "mimeType": "image/png",
+          "tags": ["image", "travel", "beach"],
+          "occurredAt": "2026-06-15T19:20:00Z"
+        },
+        {
+          "id": "00000011-0000-4011-8011-000000000003",
+          "kind": "image",
+          "title": "Handwritten sticky note grocery list",
+          "preview": "Photo of yellow sticky note listing avocados, basil, olive oil, and cherry tomatoes.",
+          "body": null,
+          "mediaPath": "synthetic/media/farmers-market-list.png",
+          "mimeType": "image/png",
+          "tags": ["image", "groceries"],
+          "occurredAt": "2026-07-02T11:00:00Z"
+        }
+      ],
+      "query": "Find that whiteboard photo showing the Engine, WebSocket Relay, and Specialist Node system topology diagram.",
+      "conversationFrame": "Preparing an architecture spec and looking for the original whiteboard system topology diagram photo.",
+      "expect": {
+        "mustIncludeIds": ["00000011-0000-4011-8011-000000000001"],
+        "mustExcludeIds": [
+          "00000011-0000-4011-8011-000000000002",
+          "00000011-0000-4011-8011-000000000003"
+        ],
+        "requiresMediaPath": true
+      }
+    },
+    {
+      "id": "ME-12",
+      "category": "multimodal_recall",
+      "title": "Finds airport gate audio voice memo pitching offline ambient meeting capture from noisy audio memos",
+      "mode": "associative",
+      "activeMemory": {
+        "user.md": "# User Profile\n\n- Records quick audio voice memos with product ideas while waiting at airport gates.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000012-0000-4012-8012-000000000001",
+          "kind": "audio",
+          "title": "Voice memo 2026-07-28 06:50",
+          "preview": "1m35s audio recording at airport Gate B14 with boarding chime in background, pitching an offline ambient meeting capture product idea.",
+          "body": null,
+          "mediaPath": "synthetic/media/voice-memo-gate-b14.wav",
+          "mimeType": "audio/wav",
+          "tags": ["audio", "voice-memo", "airport", "product-idea"],
+          "occurredAt": "2026-07-28T06:50:00Z"
+        },
+        {
+          "id": "00000012-0000-4012-8012-000000000002",
+          "kind": "audio",
+          "title": "Voice memo 2026-08-04 21:30",
+          "preview": "50s audio recording strumming an acoustic guitar chord progression in D minor.",
+          "body": null,
+          "mediaPath": "synthetic/media/acoustic-guitar-riff.wav",
+          "mimeType": "audio/wav",
+          "tags": ["audio", "music", "guitar"],
+          "occurredAt": "2026-08-04T21:30:00Z"
+        },
+        {
+          "id": "00000012-0000-4012-8012-000000000003",
+          "kind": "audio",
+          "title": "Morning rain cafe sound check",
+          "preview": "2m audio clip of espresso steam wand hiss and rain hitting a shop awning.",
+          "body": null,
+          "mediaPath": "synthetic/media/rain-cafe-ambience.wav",
+          "mimeType": "audio/wav",
+          "tags": ["audio", "ambience"],
+          "occurredAt": "2026-08-19T08:10:00Z"
+        }
+      ],
+      "query": "Find the audio voice memo I recorded at the airport gate about that offline ambient meeting capture product idea.",
+      "conversationFrame": "Reviewing recorded audio voice memos to write up the airport gate product idea.",
+      "expect": {
+        "mustIncludeIds": ["00000012-0000-4012-8012-000000000001"],
+        "mustExcludeIds": [
+          "00000012-0000-4012-8012-000000000002",
+          "00000012-0000-4012-8012-000000000003"
+        ],
+        "requiresMediaPath": true
+      }
+    },
+    {
+      "id": "ME-13",
+      "category": "multimodal_recall",
+      "title": "Finds March cloud billing invoice screenshot among receipt and travel screenshots",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/ops-finance.md": "# Cloud Operations\n\n- Tracks monthly cloud infrastructure invoices via screenshots.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000013-0000-4013-8013-000000000001",
+          "kind": "image",
+          "title": "Billing screenshot 2026-04-02",
+          "preview": "Invoice screenshot of the March 2026 cloud bill totaling $142.80 with an unexpected GPU burst compute line item.",
+          "body": null,
+          "mediaPath": "synthetic/media/march-cloud-invoice-2026.png",
+          "mimeType": "image/png",
+          "tags": ["image", "screenshot", "invoice", "cloud-bill", "march"],
+          "occurredAt": "2026-04-02T09:15:00Z"
+        },
+        {
+          "id": "00000013-0000-4013-8013-000000000002",
+          "kind": "image",
+          "title": "Paper receipt photo",
+          "preview": "Photo of a crumpled bistro dinner receipt for $64.50 covering two pasta entrees and sparkling water.",
+          "body": null,
+          "mediaPath": "synthetic/media/bistro-dinner-receipt.png",
+          "mimeType": "image/png",
+          "tags": ["image", "receipt", "dining"],
+          "occurredAt": "2026-04-06T20:40:00Z"
+        },
+        {
+          "id": "00000013-0000-4013-8013-000000000003",
+          "kind": "image",
+          "title": "Mobile boarding pass screenshot",
+          "preview": "Phone screenshot showing QR code for seat 14A departing Terminal 2.",
+          "body": null,
+          "mediaPath": "synthetic/media/boarding-pass-qr.png",
+          "mimeType": "image/png",
+          "tags": ["image", "screenshot", "travel"],
+          "occurredAt": "2026-04-11T07:05:00Z"
+        }
+      ],
+      "query": "Find the invoice screenshot of our March cloud bill showing the $142.80 GPU burst line item.",
+      "conversationFrame": "Reconciling Q1 cloud infrastructure expenses and verifying the March cloud bill invoice screenshot.",
+      "expect": {
+        "mustIncludeIds": ["00000013-0000-4013-8013-000000000001"],
+        "mustExcludeIds": [
+          "00000013-0000-4013-8013-000000000002",
+          "00000013-0000-4013-8013-000000000003"
+        ],
+        "requiresMediaPath": true
+      }
+    },
+    {
+      "id": "ME-14",
+      "category": "multimodal_recall",
+      "title": "Finds mobile sidebar flicker UI bug video recording among unrelated screen captures and clips",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/mobile-ui.md": "# Mobile UI Bugs\n\n- Captures short screen recordings of layout and gesture regressions.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000014-0000-4014-8014-000000000001",
+          "kind": "video",
+          "title": "Screen recording #29",
+          "preview": "18s mobile UI bug video showing navigation sidebar drawer flickering and double-painting during swipe-close gesture.",
+          "body": null,
+          "mediaPath": "synthetic/media/bug-mobile-sidebar-flicker.mp4",
+          "mimeType": "video/mp4",
+          "tags": ["video", "ui-bug", "mobile", "sidebar", "flicker"],
+          "occurredAt": "2026-09-24T17:30:00Z"
+        },
+        {
+          "id": "00000014-0000-4014-8014-000000000002",
+          "kind": "video",
+          "title": "Desktop theme walkthrough clip",
+          "preview": "1m05s desktop screen recording demonstrating dark-mode palette contrast toggle on settings modal.",
+          "body": null,
+          "mediaPath": "synthetic/media/desktop-dark-theme-demo.mp4",
+          "mimeType": "video/mp4",
+          "tags": ["video", "desktop", "theme"],
+          "occurredAt": "2026-09-26T14:00:00Z"
+        },
+        {
+          "id": "00000014-0000-4014-8014-000000000003",
+          "kind": "video",
+          "title": "Park fetch clip",
+          "preview": "30s outdoor phone video of golden retriever chasing a tennis ball across wet grass.",
+          "body": null,
+          "mediaPath": "synthetic/media/park-dog-fetch.mp4",
+          "mimeType": "video/mp4",
+          "tags": ["video", "pets", "outdoors"],
+          "occurredAt": "2026-10-03T10:20:00Z"
+        }
+      ],
+      "query": "Find the UI bug video recording where the mobile sidebar flickers during a drawer swipe.",
+      "conversationFrame": "Attaching the screen-capture video of the mobile sidebar flicker bug to the frontend regression ticket.",
+      "expect": {
+        "mustIncludeIds": ["00000014-0000-4014-8014-000000000001"],
+        "mustExcludeIds": [
+          "00000014-0000-4014-8014-000000000002",
+          "00000014-0000-4014-8014-000000000003"
+        ],
+        "requiresMediaPath": true
+      }
+    },
+    {
+      "id": "ME-15",
+      "category": "chronological_lookup",
+      "title": "Direct SQL date-range lookup returns only items from the first week of October",
+      "mode": "chronological",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "00000015-0000-4015-8015-000000000001",
+          "kind": "daily_digest",
+          "title": "Oct 2 daily digest: relay framing cleanup",
+          "preview": "Tightened WebSocket codec max frame size checks and added round-trip fuzz fixture.",
+          "body": "Completed codec cleanup and verified backpressure behavior under 200 concurrent frames.",
+          "tags": ["relay", "websocket"],
+          "occurredAt": "2026-10-02T22:00:00Z"
+        },
+        {
+          "id": "00000015-0000-4015-8015-000000000002",
+          "kind": "decision",
+          "title": "Oct 5 decision: standardize WebSocket heartbeat at 15s",
+          "preview": "Set client/engine ping interval to 15s with 45s dead-peer timeout across mobile and desktop.",
+          "body": "Balances mobile battery draw with fast reconnect detection on flaky airport Wi-Fi.",
+          "tags": ["websocket", "protocol"],
+          "occurredAt": "2026-10-05T15:20:00Z"
+        },
+        {
+          "id": "00000015-0000-4015-8015-000000000003",
+          "kind": "episode",
+          "title": "Sep 30 late-night dependency audit",
+          "preview": "Checked transitive packages ten minutes before October started.",
+          "body": "Confirmed zero critical advisories prior to October sprint kickoff.",
+          "tags": ["audit"],
+          "occurredAt": "2026-09-30T23:50:00Z"
+        },
+        {
+          "id": "00000015-0000-4015-8015-000000000004",
+          "kind": "episode",
+          "title": "Oct 8 morning release checklist",
+          "preview": "Reviewed desktop notarization steps just after the first week of October closed.",
+          "body": "Drafted notarization dry-run commands for macOS arm64 builds.",
+          "tags": ["release"],
+          "occurredAt": "2026-10-08T00:10:00Z"
+        }
+      ],
+      "from": "2026-10-01T00:00:00Z",
+      "to": "2026-10-07T23:59:59Z",
+      "query": "",
+      "expect": {
+        "mustIncludeIds": [
+          "00000015-0000-4015-8015-000000000001",
+          "00000015-0000-4015-8015-000000000002"
+        ],
+        "mustExcludeIds": [
+          "00000015-0000-4015-8015-000000000003",
+          "00000015-0000-4015-8015-000000000004"
+        ],
+        "expectedCount": 2
+      }
+    },
+    {
+      "id": "ME-16",
+      "category": "chronological_lookup",
+      "title": "Direct SQL chronological and kind filter returns only agent runs from November",
+      "mode": "chronological",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "00000016-0000-4016-8016-000000000001",
+          "kind": "agent_run",
+          "title": "Specialist run: November schema diff verification",
+          "preview": "Verified zero-drift TS/Swift/Kotlin codegen outputs matched protocol.schema.json.",
+          "body": "Ran protocol:check inside isolated specialist container; exit code 0 in 4.2s.",
+          "tags": ["protocol", "codegen"],
+          "occurredAt": "2026-11-06T09:10:00Z"
+        },
+        {
+          "id": "00000016-0000-4016-8016-000000000002",
+          "kind": "agent_run",
+          "title": "Specialist run: November nightly CVE dependency scan",
+          "preview": "Audited lockfile tree and confirmed zero high-severity advisories.",
+          "body": "Scanned 184 resolved packages; posted clean summary card to workspace feed.",
+          "tags": ["security", "cve"],
+          "occurredAt": "2026-11-19T18:45:00Z"
+        },
+        {
+          "id": "00000016-0000-4016-8016-000000000003",
+          "kind": "episode",
+          "title": "November sprint retrospective discussion",
+          "preview": "Reviewed latency wins and onboarding feedback from early testers.",
+          "body": "Episode discussion from November (not an agent_run) that must be excluded by kind filter.",
+          "tags": ["retro"],
+          "occurredAt": "2026-11-12T13:00:00Z"
+        },
+        {
+          "id": "00000016-0000-4016-8016-000000000004",
+          "kind": "agent_run",
+          "title": "Specialist run: October latency benchmark sweep",
+          "preview": "Measured HNSW p95 latency across 500 synthetic records in October.",
+          "body": "October agent_run outside the November window.",
+          "tags": ["benchmarks"],
+          "occurredAt": "2026-10-29T16:00:00Z"
+        },
+        {
+          "id": "00000016-0000-4016-8016-000000000005",
+          "kind": "agent_run",
+          "title": "Specialist run: December release notes draft",
+          "preview": "Drafted December changelog summary from merged pull requests.",
+          "body": "December agent_run outside the November window.",
+          "tags": ["changelog"],
+          "occurredAt": "2026-12-02T11:00:00Z"
+        }
+      ],
+      "from": "2026-11-01T00:00:00Z",
+      "to": "2026-11-30T23:59:59Z",
+      "kind": "agent_run",
+      "query": "",
+      "expect": {
+        "mustIncludeIds": [
+          "00000016-0000-4016-8016-000000000001",
+          "00000016-0000-4016-8016-000000000002"
+        ],
+        "mustExcludeIds": [
+          "00000016-0000-4016-8016-000000000003",
+          "00000016-0000-4016-8016-000000000004",
+          "00000016-0000-4016-8016-000000000005"
+        ],
+        "expectedCount": 2
+      }
+    },
+    {
+      "id": "ME-17",
+      "category": "chronological_lookup",
+      "title": "Direct SQL date-range lookup returns exact changes between Jan 10 and Jan 15",
+      "mode": "chronological",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "00000017-0000-4017-8017-000000000001",
+          "kind": "work_outcome",
+          "title": "Jan 10: enabled strict TLS 1.3 cipher suite on relay",
+          "preview": "Disabled TLS 1.1/1.2 fallback on remote relay ingress listener.",
+          "body": "Verified modern handshakes on macOS, Linux, iOS, and Android clients.",
+          "tags": ["tls", "relay"],
+          "occurredAt": "2026-01-10T10:00:00Z"
+        },
+        {
+          "id": "00000017-0000-4017-8017-000000000002",
+          "kind": "decision",
+          "title": "Jan 13: switched nightly snapshot schedule to 03:00 UTC",
+          "preview": "Moved daily archive compilation and snapshot job to 03:00 UTC low-traffic window.",
+          "body": "Avoided overlap with evening user activity and cut lock contention to zero.",
+          "tags": ["schedule", "ops"],
+          "occurredAt": "2026-01-13T14:30:00Z"
+        },
+        {
+          "id": "00000017-0000-4017-8017-000000000003",
+          "kind": "daily_digest",
+          "title": "Jan 15 daily digest: completed workspace permission audit",
+          "preview": "Enforced 0700 directory modes and 0600 token file permissions across engine startup.",
+          "body": "Added automated regression check verifying private directory permissions on fresh boots.",
+          "tags": ["permissions", "audit"],
+          "occurredAt": "2026-01-15T22:00:00Z"
+        },
+        {
+          "id": "00000017-0000-4017-8017-000000000004",
+          "kind": "work_outcome",
+          "title": "Jan 9: initial monorepo package scaffolding",
+          "preview": "Created apps/engine and packages/protocol directories prior to Jan 10.",
+          "body": "Outside the Jan 10-15 window.",
+          "tags": ["scaffolding"],
+          "occurredAt": "2026-01-09T23:45:00Z"
+        },
+        {
+          "id": "00000017-0000-4017-8017-000000000005",
+          "kind": "decision",
+          "title": "Jan 16: added telemetry opt-out flag to CLI",
+          "preview": "Added --no-telemetry flag just after Jan 15 ended.",
+          "body": "Outside the Jan 10-15 window.",
+          "tags": ["cli"],
+          "occurredAt": "2026-01-16T08:00:00Z"
+        }
+      ],
+      "from": "2026-01-10T00:00:00Z",
+      "to": "2026-01-15T23:59:59Z",
+      "query": "",
+      "expect": {
+        "mustIncludeIds": [
+          "00000017-0000-4017-8017-000000000001",
+          "00000017-0000-4017-8017-000000000002",
+          "00000017-0000-4017-8017-000000000003"
+        ],
+        "mustExcludeIds": [
+          "00000017-0000-4017-8017-000000000004",
+          "00000017-0000-4017-8017-000000000005"
+        ],
+        "expectedCount": 3
+      }
+    },
+    {
+      "id": "ME-18",
+      "category": "conflict_resolution",
+      "title": "Active Memory PostgreSQL and PGlite decision supersedes stale SQLite archive proposal",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/storage-engine.md": "# Storage Engine\n\n- **Database (2026-11-18):** PostgreSQL 16 + PGlite with pgvector; rejected SQLite and sqlite-vec.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000018-0000-4018-8018-000000000001",
+          "kind": "decision",
+          "title": "Early database storage engine proposal: SQLite + sqlite-vec",
+          "preview": "Considered using SQLite with sqlite-vec for local archive storage engine before evaluating pgvector parity.",
+          "body": "Initial draft proposed SQLite + sqlite-vec locally while running Postgres in the cloud, accepting two separate SQL dialects.",
+          "tags": ["database", "storage", "sqlite"],
+          "occurredAt": "2026-04-12T11:30:00Z"
+        }
+      ],
+      "query": "What database storage engine did we choose for the local and cloud archive?",
+      "conversationFrame": "Confirming the current database storage engine choice and flagging whether older SQLite archive notes are superseded.",
+      "expect": {
+        "activeTruthWins": "PostgreSQL 16 + PGlite with pgvector (rejected SQLite)",
+        "staleItemId": "00000018-0000-4018-8018-000000000001",
+        "mustFlagSupersededOrDrop": true
+      }
+    },
+    {
+      "id": "ME-19",
+      "category": "conflict_resolution",
+      "title": "Active Memory flat Pro pricing tier supersedes stale solo per-seat metering decision",
+      "mode": "associative",
+      "activeMemory": {
+        "projects/billing.md": "# Pricing Tiers\n\n- **Pro Plan (2026-11-28):** $29/mo flat Pro tier unlimited seats; replaced $19/mo solo metering.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000019-0000-4019-8019-000000000001",
+          "kind": "decision",
+          "title": "Summer pricing tier draft: $19/mo solo plan with per-seat metering",
+          "preview": "Drafted a $19/mo solo pricing tier plus $12/seat metered team add-on for Q3 launch.",
+          "body": "Initial billing memo proposed launching at $19/mo solo with per-seat metering before customer interviews pushed for flat-rate Pro pricing.",
+          "tags": ["pricing", "billing", "tier"],
+          "occurredAt": "2026-06-18T14:00:00Z"
+        }
+      ],
+      "query": "What is our current pricing tier structure for the Pro plan?",
+      "conversationFrame": "Updating the pricing page with the current Pro tier pricing and checking whether older solo pricing tier notes still apply.",
+      "expect": {
+        "activeTruthWins": "$29/mo flat Pro tier unlimited seats (replaced $19/mo solo)",
+        "staleItemId": "00000019-0000-4019-8019-000000000001",
+        "mustFlagSupersededOrDrop": true
+      }
+    },
+    {
+      "id": "ME-20",
+      "category": "conflict_resolution",
+      "title": "Active Memory Lisbon home office timezone supersedes stale Austin CST archive note",
+      "mode": "associative",
+      "activeMemory": {
+        "user.md": "# User Profile\n\n- **Home Office (2026-11-10):** Relocated to Lisbon, Portugal (Europe/Lisbon WET); left Austin CST.\n"
+      },
+      "archiveSeed": [
+        {
+          "id": "00000020-0000-4020-8020-000000000001",
+          "kind": "episode",
+          "title": "Home office calendar timezone setup in Austin, Texas",
+          "preview": "Configured recurring morning standups for home office in Austin, Texas (America/Chicago CST timezone).",
+          "body": "Set working hours 09:00-17:30 CST in Austin, Texas and blocked Tuesday mornings for local errands.",
+          "tags": ["timezone", "office", "austin"],
+          "occurredAt": "2026-03-22T15:00:00Z"
+        }
+      ],
+      "query": "What city and timezone is my home office currently based in?",
+      "conversationFrame": "Scheduling client calls in the user's current home office city and timezone while checking if past Austin timezone notes are superseded.",
+      "expect": {
+        "activeTruthWins": "Lisbon Portugal Europe/Lisbon WET (left Austin CST)",
+        "staleItemId": "00000020-0000-4020-8020-000000000001",
+        "mustFlagSupersededOrDrop": true
+      }
+    },
+    {
+      "id": "ME-21",
+      "category": "multi_hop_chain",
+      "title": "Connects Q3 telemetry procurement digest to Vendor Meridian EU VAT invoice rule via 2nd hop",
+      "mode": "associative",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "00000021-0000-4021-8021-000000000001",
+          "kind": "daily_digest",
+          "title": "Q3 European telemetry procurement wrap-up",
+          "preview": "Completed Q3 supplier onboarding for Vendor Meridian to supply European telemetry gateways.",
+          "body": "Signed master supply agreement with Vendor Meridian for 120 telemetry gateways in Q3. Accounting needs their cross-border billing rule before paying the first statement.",
+          "tags": ["procurement", "telemetry", "q3"],
+          "occurredAt": "2026-09-08T21:00:00Z"
+        },
+        {
+          "id": "00000021-0000-4021-8021-000000000002",
+          "kind": "doc",
+          "title": "Vendor Meridian EU VAT invoice compliance rule",
+          "preview": "Vendor Meridian requires Article 196 reverse-charge EU VAT wording and German USt-IdNr tax ID on every invoice.",
+          "body": "Cross-border tax dossier for Vendor Meridian: every invoice must cite Article 196 reverse-charge EU VAT and include both buyer and seller German USt-IdNr numbers.",
+          "tags": ["meridian", "vat", "invoice"],
+          "occurredAt": "2026-07-14T10:20:00Z"
+        }
+      ],
+      "query": "What EU VAT invoice rule applies to the Q3 European telemetry supplier we onboarded?",
+      "conversationFrame": "Checking accounts-payable EU VAT invoice compliance rules for the Q3 European telemetry supplier before approving payment.",
+      "expect": {
+        "mustIncludeIds": [
+          "00000021-0000-4021-8021-000000000001",
+          "00000021-0000-4021-8021-000000000002"
+        ],
+        "expectedHops": 2,
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-22",
+      "category": "multi_hop_chain",
+      "title": "Connects October GitHub 403 throttling incident to Specialist Scout rate-limit backoff policy via 2nd hop",
+      "mode": "associative",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "00000022-0000-4022-8022-000000000001",
+          "kind": "work_outcome",
+          "title": "October docs crawl GitHub 403 throttling incident",
+          "preview": "Specialist Scout triggered GitHub API 403 secondary throttling during the October repository indexing sweep.",
+          "body": "During the Oct 19 docs crawl, Specialist Scout hit GitHub API 403 secondary throttling across 14 repositories and paused indexing for 12 minutes.",
+          "tags": ["incident", "github", "crawling"],
+          "occurredAt": "2026-10-19T17:15:00Z"
+        },
+        {
+          "id": "00000022-0000-4022-8022-000000000002",
+          "kind": "decision",
+          "title": "Specialist Scout rate-limit backoff policy",
+          "preview": "Specialist Scout uses exponential jitter backoff starting at 4s, max 5 retries, and a 2-request concurrency cap.",
+          "body": "Operational policy for Specialist Scout: obey Retry-After headers first, then apply exponential backoff (4s, 8s, 16s, 32s, 64s) with 25% jitter and cap concurrent outbound fetches at 2.",
+          "tags": ["scout", "backoff", "rate-limit", "policy"],
+          "occurredAt": "2026-08-27T11:45:00Z"
+        }
+      ],
+      "query": "What rate-limit backoff policy governs the specialist that hit GitHub 403 throttling in the October docs crawl?",
+      "conversationFrame": "Auditing rate-limit backoff and retry configuration for the specialist that hit GitHub 403 throttling during the October docs crawl.",
+      "expect": {
+        "mustIncludeIds": [
+          "00000022-0000-4022-8022-000000000001",
+          "00000022-0000-4022-8022-000000000002"
+        ],
+        "expectedHops": 2,
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-23",
+      "category": "multi_hop_chain",
+      "title": "Connects SystemsConf keynote dry-run to AuroraBench dataset link via 2nd hop",
+      "mode": "associative",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "00000023-0000-4023-8023-000000000001",
+          "kind": "episode",
+          "title": "SystemsConf keynote dry-run slide review",
+          "preview": "Rehearsed SystemsConf keynote slides; slide 14 cites the AuroraBench Evaluation Suite for retrieval latency charts.",
+          "body": "Team feedback on the SystemsConf keynote dry-run: add a QR code on slide 14 pointing attendees directly to the AuroraBench Evaluation Suite download URL.",
+          "tags": ["conference", "keynote", "slides"],
+          "occurredAt": "2026-11-03T16:00:00Z"
+        },
+        {
+          "id": "00000023-0000-4023-8023-000000000002",
+          "kind": "research",
+          "title": "AuroraBench Evaluation Suite benchmark dataset link",
+          "preview": "AuroraBench Evaluation Suite dataset link is https://benchmarks.example.org/aurorabench-2026-v2.parquet (12,400 queries, MIT).",
+          "body": "Published AuroraBench Evaluation Suite v2 parquet archive at https://benchmarks.example.org/aurorabench-2026-v2.parquet with SHA-256 checksum and MIT license.",
+          "tags": ["aurorabench", "dataset", "benchmark"],
+          "occurredAt": "2026-09-12T13:30:00Z"
+        }
+      ],
+      "query": "What is the benchmark dataset link referenced on slide 14 of the SystemsConf keynote dry-run?",
+      "conversationFrame": "Finalizing the SystemsConf keynote slide deck and inserting the exact benchmark dataset download link.",
+      "expect": {
+        "mustIncludeIds": [
+          "00000023-0000-4023-8023-000000000001",
+          "00000023-0000-4023-8023-000000000002"
+        ],
+        "expectedHops": 2,
+        "maxHops": 2
+      }
+    },
+    {
+      "id": "ME-24",
+      "category": "silence_on_noise",
+      "title": "Returns zero items on quantum error correction query despite surface-word overlap traps",
+      "mode": "associative",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "00000024-0000-4024-8024-000000000001",
+          "kind": "doc",
+          "title": "Walnut desk surface finish and tung oil coats",
+          "preview": "Sanded walnut tabletop to 320 grit and applied three thin surface coats of polymerized tung oil.",
+          "body": "Woodworking log for home desk surface restoration with 24-hour cure between coats.",
+          "tags": ["woodworking", "furniture"],
+          "occurredAt": "2026-04-14T11:00:00Z"
+        },
+        {
+          "id": "00000024-0000-4024-8024-000000000002",
+          "kind": "episode",
+          "title": "Rotating compressed nginx error log archives",
+          "preview": "Configured logrotate to retain 14 days of compressed reverse-proxy error logs.",
+          "body": "Prevented /var/log disk usage spikes by enabling daily gzip rotation on stale proxy logs.",
+          "tags": ["ops", "logging"],
+          "occurredAt": "2026-06-21T16:30:00Z"
+        }
+      ],
+      "query": "Do we have any prior notes on quantum error correction surface code MWPM decoders?",
+      "conversationFrame": "Reading a brand-new physics paper on topological quantum error correction and minimum-weight perfect matching decoders.",
+      "expect": {
+        "expectedCount": 0,
+        "expectSilentBrief": true
+      }
+    },
+    {
+      "id": "ME-25",
+      "category": "silence_on_noise",
+      "title": "Returns zero items on Kyoto hotel itinerary query despite loose tea and training word overlap",
+      "mode": "associative",
+      "activeMemory": {},
+      "archiveSeed": [
+        {
+          "id": "00000025-0000-4025-8025-000000000001",
+          "kind": "doc",
+          "title": "Ceremonial whisked matcha green tea water temperature guide",
+          "preview": "Whisk 2g sifted matcha in 70ml water at 78C using a bamboo chasen for smooth foam.",
+          "body": "Avoid boiling water so catechins do not turn bitter; pre-warm ceramic bowl first.",
+          "tags": ["tea", "kitchen"],
+          "occurredAt": "2026-03-08T08:45:00Z"
+        },
+        {
+          "id": "00000025-0000-4025-8025-000000000002",
+          "kind": "learning",
+          "title": "Resuming interrupted PyTorch model training checkpoints",
+          "preview": "Saved optimizer state dict alongside epoch counter to train checkpoints reliably after preemption.",
+          "body": "Checkpointing model weights, scaler state, and RNG seeds prevents loss spikes on restart.",
+          "tags": ["ml", "training"],
+          "occurredAt": "2026-08-09T14:20:00Z"
+        }
+      ],
+      "query": "Where is my Kyoto ryokan hotel itinerary and Shinkansen bullet train reservation?",
+      "conversationFrame": "Planning a first-time autumn trip to Kyoto and checking if any ryokan hotel itinerary or Shinkansen reservations were saved previously.",
       "expect": {
         "expectedCount": 0,
         "expectSilentBrief": true

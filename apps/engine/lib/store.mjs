@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { ensurePrivateDirectorySync, secureDatabaseFilesSync } from "./file-permissions.mjs";
 
@@ -479,6 +479,39 @@ CREATE TABLE IF NOT EXISTS approvals (
 );
 CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, created_at);
 
+-- Tier 2 Scoped Standing Mandates (recurring scoped permissions with rate/spend caps & audit trail).
+CREATE TABLE IF NOT EXISTS standing_mandates (
+  mandate_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL CHECK (kind IN ('file_patch', 'node_file_patch', 'external_action', '*')),
+  agent_id TEXT,
+  scope_prefix TEXT,
+  max_runs_per_window INTEGER NOT NULL DEFAULT 10 CHECK (max_runs_per_window >= 1),
+  window_ms INTEGER NOT NULL DEFAULT 3600000 CHECK (window_ms >= 1000),
+  max_spend_usd REAL CHECK (max_spend_usd IS NULL OR max_spend_usd >= 0),
+  spent_usd REAL NOT NULL DEFAULT 0 CHECK (spent_usd >= 0),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'expired')),
+  expires_at TEXT,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS standing_mandates_status ON standing_mandates (status, kind);
+
+CREATE TABLE IF NOT EXISTS mandate_audit_log (
+  audit_id TEXT PRIMARY KEY,
+  mandate_id TEXT NOT NULL REFERENCES standing_mandates(mandate_id),
+  approval_id TEXT,
+  agent_id TEXT,
+  kind TEXT NOT NULL,
+  target_path TEXT,
+  spend_usd REAL NOT NULL DEFAULT 0,
+  outcome TEXT NOT NULL,
+  detail_json TEXT NOT NULL DEFAULT '{}',
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mandate_audit_mandate_at ON mandate_audit_log (mandate_id, at DESC);
+
 -- Paired execution nodes and routed node tasks (TLA+ NoRunningOnOfflineNode & TaskAtMostOnce).
 CREATE TABLE IF NOT EXISTS nodes (
   node_id TEXT PRIMARY KEY,
@@ -584,6 +617,24 @@ CREATE TABLE IF NOT EXISTS projects (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS projects_updated ON projects (updated_at DESC);
+
+-- Durable archive delivery outbox: survives engine restarts and retries cleanly instead of dropping ops.
+CREATE TABLE IF NOT EXISTS archive_outbox (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  op_type TEXT NOT NULL CHECK (op_type IN ('event', 'item')),
+  payload_json TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- Durable forget tombstones: stores ONLY source IDs and SHA-256 digests (never forgotten plaintext).
+CREATE TABLE IF NOT EXISTS forget_tombstones (
+  kind TEXT NOT NULL CHECK (kind IN ('source_id', 'token_hash')),
+  value TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (kind, value)
+);
 
 -- Multimodal attachments stored privately on disk and indexed into DeepArchive.
 CREATE TABLE IF NOT EXISTS attachments (
@@ -692,7 +743,11 @@ export function openStore({ path = ":memory:" } = {}) {
     } finally { depth = 0; }
     if (scrubAfterCommit) {
       scrubAfterCommit = false;
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      if (onDisk) {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        try { db.exec("VACUUM"); } catch {}
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      }
     }
     if (wrote) changed();
     return result;
@@ -979,10 +1034,122 @@ export function openStore({ path = ":memory:" } = {}) {
     }));
   }
 
+  function hashTombstoneToken(value) {
+    return createHash("sha256").update(`kw-forget:${String(value ?? "").trim().toLowerCase()}`, "utf8").digest("hex");
+  }
+
+  function extractTombstoneTokens(text) {
+    const clean = String(text ?? "").trim().toLowerCase();
+    if (!clean) return [];
+    const tokens = new Set();
+    if (clean.length >= 4 && clean.length <= 200) tokens.add(clean);
+    for (const m of clean.match(/[a-z0-9][a-z0-9_-]{3,}/g) ?? []) {
+      tokens.add(m);
+    }
+    return [...tokens];
+  }
+
+  function enqueueArchiveOutbox({ opType, payload }) {
+    const at = now();
+    const { lastInsertRowid } = db.prepare(
+      "INSERT INTO archive_outbox (op_type, payload_json, created_at) VALUES (?, ?, ?)"
+    ).run(opType, JSON.stringify(payload ?? {}), at);
+    return Number(lastInsertRowid);
+  }
+
+  function listArchiveOutbox({ limit = 100 } = {}) {
+    return db.prepare(
+      "SELECT seq, op_type, payload_json, attempts, last_error, created_at FROM archive_outbox ORDER BY seq ASC LIMIT ?"
+    ).all(Math.max(1, Math.min(500, Number(limit) || 100))).map((row) => ({
+      seq: row.seq,
+      type: row.op_type,
+      data: parse(row.payload_json, {}),
+      attempts: row.attempts,
+      lastError: row.last_error ?? null,
+      createdAt: row.created_at,
+    }));
+  }
+
+  function ackArchiveOutbox(seq) {
+    db.prepare("DELETE FROM archive_outbox WHERE seq = ?").run(seq);
+  }
+
+  function failArchiveOutbox(seq, errorMessage) {
+    db.prepare("UPDATE archive_outbox SET attempts = attempts + 1, last_error = ? WHERE seq = ?")
+      .run(String(errorMessage ?? "unknown error").slice(0, 500), seq);
+  }
+
+  function purgeArchiveOutbox({ queries = [], sourceIds = [] } = {}) {
+    const needles = (queries ?? []).map((q) => String(q ?? "").trim().toLowerCase()).filter(Boolean);
+    const idSet = new Set((sourceIds ?? []).filter(Boolean).map(String));
+    if (!needles.length && !idSet.size) return 0;
+    let removed = 0;
+    tx(() => {
+      const rows = db.prepare("SELECT seq, payload_json FROM archive_outbox").all();
+      const del = db.prepare("DELETE FROM archive_outbox WHERE seq = ?");
+      for (const row of rows) {
+        const lower = String(row.payload_json ?? "").toLowerCase();
+        const data = parse(row.payload_json, {});
+        const hitId = (data?.id && idSet.has(String(data.id)))
+          || (data?.metadata?.messageId && idSet.has(String(data.metadata.messageId)))
+          || (Array.isArray(data?.sourceIds) && data.sourceIds.some((s) => idSet.has(String(s))));
+        const hitText = needles.some((needle) => lower.includes(needle));
+        if (hitId || hitText) {
+          del.run(row.seq);
+          removed += 1;
+        }
+      }
+      if (removed > 0) scrubAfterCommit = true;
+    });
+    return removed;
+  }
+
+  function recordForgetTombstones({ queries = [], sourceIds = [] } = {}) {
+    const at = now();
+    tx(() => {
+      const stmt = db.prepare("INSERT OR IGNORE INTO forget_tombstones (kind, value, created_at) VALUES (?, ?, ?)");
+      for (const sid of sourceIds ?? []) {
+        const clean = String(sid ?? "").trim();
+        if (clean) stmt.run("source_id", clean, at);
+      }
+      for (const q of queries ?? []) {
+        const clean = String(q ?? "").trim().toLowerCase();
+        if (!clean) continue;
+        // Hash exact lowered phrase; also hash distinctive tokens (>=6 chars) to catch re-emission without storing plaintext.
+        if (clean.length >= 4) stmt.run("token_hash", hashTombstoneToken(clean), at);
+        for (const tok of clean.match(/[a-z0-9][a-z0-9_-]{5,}/g) ?? []) {
+          stmt.run("token_hash", hashTombstoneToken(tok), at);
+        }
+      }
+    });
+  }
+
+  function matchesForgetTombstone({ text = "", sourceIds = [] } = {}) {
+    const rows = db.prepare("SELECT kind, value FROM forget_tombstones").all();
+    if (!rows.length) return false;
+    const sourceSet = new Set();
+    const hashSet = new Set();
+    for (const r of rows) {
+      if (r.kind === "source_id") sourceSet.add(r.value);
+      else if (r.kind === "token_hash") hashSet.add(r.value);
+    }
+    for (const sid of sourceIds ?? []) {
+      if (sid && sourceSet.has(String(sid))) return true;
+    }
+    if (hashSet.size && text) {
+      for (const tok of extractTombstoneTokens(text)) {
+        if (hashSet.has(hashTombstoneToken(tok))) return true;
+      }
+    }
+    return false;
+  }
+
   return {
     db, path, tx, now, counter, bump, event, events, getEvent, onChange, setting, saveSetting, lastSeq, eventsAfter,
     receive, toAgent, nextItem, waitingConversations, handled, recordUpdate, getTurn, listMessages, listConversations, messagesBefore, messagesByIds, messageWithReplies, listTurns,
     eraseMessage, eraseEvent, eraseOutsideMessage, erased, dropFromPortrait, search,
+    enqueueArchiveOutbox, listArchiveOutbox, ackArchiveOutbox, failArchiveOutbox, purgeArchiveOutbox,
+    recordForgetTombstones, matchesForgetTombstone,
     close: () => db.close()
   };
 }

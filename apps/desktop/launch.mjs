@@ -1,21 +1,53 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktopDir = dirname(fileURLToPath(import.meta.url));
-const electronBin = join(desktopDir, "node_modules", ".bin", process.platform === "win32" ? "electron.cmd" : "electron");
+const projectRoot = resolve(desktopDir, "../..");
+const electronCliBin = join(desktopDir, "node_modules", ".bin", process.platform === "win32" ? "electron.cmd" : "electron");
+const electronDistBinary =
+  process.platform === "darwin"
+    ? join(desktopDir, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron")
+    : process.platform === "win32"
+      ? join(desktopDir, "node_modules", "electron", "dist", "electron.exe")
+      : join(desktopDir, "node_modules", "electron", "dist", "electron");
+const bundledElectronBin = join(projectRoot, "electron", "electron");
 
-if (!existsSync(electronBin)) {
-  console.error("Electron is not installed yet. Run: npm --prefix apps/desktop install");
+let launchBin = null;
+let sandboxHelper = join(desktopDir, "node_modules", "electron", "dist", "chrome-sandbox");
+
+if (existsSync(electronCliBin) && existsSync(electronDistBinary)) {
+  launchBin = electronCliBin;
+} else if (existsSync(bundledElectronBin)) {
+  launchBin = bundledElectronBin;
+  sandboxHelper = join(projectRoot, "electron", "chrome-sandbox");
+} else if (existsSync(join(desktopDir, "node_modules", "electron", "install.js"))) {
+  console.error("Electron package is installed, but its runtime binary was not downloaded (npm may have skipped postinstall scripts).");
+  console.error("Run: env -u ELECTRON_SKIP_BINARY_DOWNLOAD node apps/desktop/node_modules/electron/install.js");
   process.exit(1);
+} else {
+  console.error("Electron is not installed yet. Run:");
+  console.error("  npm --prefix apps/desktop install");
+  console.error("  env -u ELECTRON_SKIP_BINARY_DOWNLOAD node apps/desktop/node_modules/electron/install.js");
+  process.exit(1);
+}
+
+const rendererIndex = join(desktopDir, "renderer-dist", "index.html");
+const viteBin = join(desktopDir, "node_modules", ".bin", process.platform === "win32" ? "vite.cmd" : "vite");
+if (!existsSync(rendererIndex) && existsSync(viteBin)) {
+  console.log("Building KenWise desktop UI...");
+  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+  const build = spawnSync(npmCmd, ["run", "build"], { cwd: desktopDir, stdio: "inherit" });
+  if (build.status !== 0) {
+    process.exit(build.status ?? 1);
+  }
 }
 
 function needsLinuxNoSandbox() {
   if (process.platform !== "linux") return false;
   if (process.env.KENWISE_ELECTRON_SANDBOX === "1") return false;
-  const sandboxHelper = join(desktopDir, "node_modules", "electron", "dist", "chrome-sandbox");
   let suidOk = false;
   try {
     const st = statSync(sandboxHelper);
@@ -37,7 +69,7 @@ const extra = process.argv.slice(2);
 const args = [desktopDir, ...(needsLinuxNoSandbox() && !extra.includes("--no-sandbox") ? ["--no-sandbox"] : []), ...extra];
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(electronBin, args, { stdio: "inherit", env });
+const child = spawn(launchBin, args, { stdio: "inherit", env });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => {
     try { child.kill(signal); } catch {}
